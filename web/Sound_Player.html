@@ -4,7 +4,9 @@
 <script>
 "use strict";
 const audio=new Audio(); audio.preload="auto"; audio.volume=0;
-let ws,epoch=null,track=null,latest=null,frame=0,revision=0;
+let ws,epoch=null,track=null,latest=null,frame=0,revision=0,failedTrack=null;
+function reportFailure(id){if(!id||id!==track||failedTrack===id)return; if(ws&&ws.readyState===WebSocket.OPEN){failedTrack=id;ws.send(JSON.stringify({action:"failed",epoch,track_id:id}));}}
+audio.addEventListener("error",()=>{if(audio.error)reportFailure(track);});
 function ramp(target,ms,stop=false){
   cancelAnimationFrame(frame);const token=++revision, from=audio.volume,start=performance.now();
   function step(now){if(token!==revision)return;const t=ms?Math.min(1,(now-start)/ms):1;
@@ -20,7 +22,8 @@ async function receive(s){
   if(track!==s.track_id){
     cancelAnimationFrame(frame);++revision;audio.pause();audio.volume=0;track=s.track_id;
     audio.src="/background-audio/"+encodeURIComponent(track);
-    try{await audio.play();}catch(e){console.error("Playback failed",e);return;}
+    const requested=track;
+    try{await audio.play();}catch(e){console.error("Playback failed",e);if(e.name!=="AbortError")reportFailure(requested);return;}
     if(latest!==s){if(latest&&latest.active&&latest.track_id===track)ramp(latest.gain,latest.fade_ms);return;}
   }
   ramp(s.gain,s.fade_ms);
@@ -29,7 +32,7 @@ audio.addEventListener("ended",()=>{if(ws&&ws.readyState===WebSocket.OPEN&&track
 function connect(){
   ws=new WebSocket("ws://"+location.host+"/ws/background-preview");
   ws.onmessage=e=>{try{receive(JSON.parse(e.data));}catch(err){console.error(err);}};
-  ws.onclose=()=>{ramp(0,300,true);setTimeout(connect,1500);};
+  ws.onclose=()=>{failedTrack=null;ramp(0,300,true);setTimeout(connect,1500);};
   ws.onerror=()=>ws.close();
 }
 connect();

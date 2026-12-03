@@ -189,11 +189,15 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                     _ => break,
                 };
                 let Ok(v)=serde_json::from_str::<Value>(&s) else {continue;};
-                if v["action"]!="ended" {continue;}
+                if v["action"]!="ended" && v["action"]!="failed" {continue;}
                 let mut rt=app.runtime.lock().await;
                 if rt.snap.active && v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) && v["track_id"].as_str().is_some() && v["track_id"].as_str()==rt.snap.track_id.as_deref(){
                     rt.snap.fade_ms=app.config.background.fade_in_ms;
-                    app.select(&mut rt);
+                    if v["action"]=="failed" {
+                        rt.snap.track_id=None;
+                        rt.snap.track_name=None;
+                        rt.next_retry=Instant::now()+Duration::from_secs(5);
+                    } else { app.select(&mut rt); }
                     app.publish(&rt);
                 }
             }

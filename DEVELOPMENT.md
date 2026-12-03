@@ -18,3 +18,6 @@ Still pending: full legacy API and Python bridge; MAIN/EXCEPTION state machine a
 
 ## 2026-12-04 follow-up
 Windows preview CI succeeded at e1a782b (run 47159035734). This increment adds strict loopback Host validation to reduce DNS rebinding exposure, ignores non-text WebSocket control frames rather than disconnecting, rejects shuffle-state extension collisions, and adds catalog-change regression coverage. New CI and OBS validation pending. No new dependencies or private source files added. MAIN/EXCEPTION and legacy bridge remain pending.
+
+## Playback recovery follow-up
+CI run 47169339757 succeeded for 338d6a5. Preview now reports media failures with epoch and track identity, clears the failed selection and retries after five seconds instead of stalling indefinitely. Shuffle sidecars append suffixes to the full filename to avoid same-stem collisions; older .bak sidecars are not migrated. Added sidecar naming regression test. Browser recovery and Windows CI remain to be verified. No dependency changes. Legacy sources and MAIN/EXCEPTION integration remain outstanding.

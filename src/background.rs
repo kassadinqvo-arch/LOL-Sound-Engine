@@ -71,8 +71,8 @@ impl ShuffleBag {
             .unwrap_or_default()
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
-        let tmp = path.with_extension("tmp");
+        if let Some(p) = path.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p)?; }
+        let tmp = sibling_path(path, ".tmp");
         if path == tmp || path == backup_path(path) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid shuffle state extension")); }
         let backup = backup_path(path);
         let data = serde_json::to_vec(self).map_err(std::io::Error::other)?;
@@ -88,7 +88,12 @@ impl ShuffleBag {
         Ok(())
     }
 }
-fn backup_path(path: &Path) -> PathBuf { path.with_extension("bak") }
+fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
+    let mut name = path.as_os_str().to_os_string();
+    name.push(suffix);
+    PathBuf::from(name)
+}
+fn backup_path(path: &Path) -> PathBuf { sibling_path(path, ".bak") }
 
 #[derive(Deserialize, Debug)]
 pub struct ApiStatus { pub manager: Manager, pub lol: Lol }
@@ -117,6 +122,11 @@ pub fn session_action(status: &ApiStatus, current: Option<&str>) -> SessionActio
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn state_sidecars_preserve_full_filename() {
+        assert_eq!(backup_path(Path::new("a.json")), PathBuf::from("a.json.bak"));
+        assert_ne!(backup_path(Path::new("a.json")), backup_path(Path::new("a.txt")));
+        assert_ne!(sibling_path(Path::new("a.json"), ".tmp"), sibling_path(Path::new("a.txt"), ".tmp"));
+    }
     #[test] fn volume_is_exact_and_read_only() {
         assert_eq!(music_volume("MasterVolume=1\nMusicVolume=0.75\n", VolumeScale::Fraction), Some(0.75));
         assert_eq!(music_volume("MusicVolume=75", VolumeScale::Percent), Some(0.75));
