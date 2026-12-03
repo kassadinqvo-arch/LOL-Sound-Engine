@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><title>BACKGROUND development preview</title>
+<style>html,body{margin:0;background:transparent}</style>
+<script>
+"use strict";
+const audio=new Audio(); audio.preload="auto"; audio.volume=0;
+let ws,epoch=null,track=null,latest=null,frame=0,revision=0;
+function ramp(target,ms,stop=false){
+  cancelAnimationFrame(frame);const token=++revision, from=audio.volume,start=performance.now();
+  function step(now){if(token!==revision)return;const t=ms?Math.min(1,(now-start)/ms):1;
+    audio.volume=Math.max(0,Math.min(1,from+(target-from)*t));
+    if(t<1)frame=requestAnimationFrame(step);else if(stop){audio.pause();audio.removeAttribute("src");audio.load();track=null;}}
+  frame=requestAnimationFrame(step);
+}
+async function receive(s){
+  latest=s;
+  if(epoch!==s.epoch){cancelAnimationFrame(frame);++revision;audio.pause();audio.removeAttribute("src");audio.load();audio.volume=0;track=null;epoch=s.epoch;}
+  if(!s.active){ramp(0,s.fade_ms,true);return;}
+  if(!s.track_id){ramp(0,100,true);return;}
+  if(track!==s.track_id){
+    cancelAnimationFrame(frame);++revision;audio.pause();audio.volume=0;track=s.track_id;
+    audio.src="/background-audio/"+encodeURIComponent(track);
+    try{await audio.play();}catch(e){console.error("Playback failed",e);return;}
+    if(latest!==s){if(latest&&latest.active&&latest.track_id===track)ramp(latest.gain,latest.fade_ms);return;}
+  }
+  ramp(s.gain,s.fade_ms);
+}
+audio.addEventListener("ended",()=>{if(ws&&ws.readyState===WebSocket.OPEN&&track)ws.send(JSON.stringify({action:"ended",epoch,track_id:track}));});
+function connect(){
+  ws=new WebSocket("ws://"+location.host+"/ws/background-preview");
+  ws.onmessage=e=>{try{receive(JSON.parse(e.data));}catch(err){console.error(err);}};
+  ws.onclose=()=>{ramp(0,300,true);setTimeout(connect,1500);};
+  ws.onerror=()=>ws.close();
+}
+connect();
+</script></html>

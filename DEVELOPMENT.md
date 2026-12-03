@@ -1,0 +1,17 @@
+# Development branch: first functional preview
+
+**Not a production replacement.** Do not replace the existing Python sound manager or OBS source with this build.
+
+The first increment implements an isolated BACKGROUND playback preview:
+- JSON paths resolved relative to the configuration file or as absolute paths;
+- read-only MusicVolume parser with explicit fraction/percent scale;
+- 500 ms input polling for existing API Manager status and configuration; retain last valid volume on read errors;
+- match/session identification, GameEnd and reconnect-pending handling;
+- persistent Shuffle Bag with arbitrary legal MP3 filenames, safe nonrecursive catalog and HTTP Range delivery;
+- single WebSocket playback client, snapshot/epoch/track identity, natural-end advancement;
+- pure gain policy and unit tests for non-stacking 20% ducking, not yet connected to MAIN/EXCEPTION;
+- Windows Actions test/build/artifact workflow.
+
+The development preview intentionally uses port 18787 and refuses 8787. Copy config.example.json to a private .local.json file and set the paths; configure volume_scale to match the actual game.cfg. Run the executable with --config <private JSON path>. Only use a separate test OBS source; no production replacement is authorized by this preview. The API Manager must already be running. Browser playback must be validated in actual OBS.
+
+Still pending: full legacy API and Python bridge; MAIN/EXCEPTION state machine and envelopes; handoff and retiring decks; lifecycle/play-events and ViMa parity; integrated ducking and gain ramps; actual GameStart event synchronization (preview uses valid session/clock); native config file notification; disconnect timeout policy; error recovery, secure host validation, logging; seven category configuration and reserved 12/22/32 event hooks; full control UI, first-run setup, performance/OBS tests. Current preview does not implement those items. Windows CI and actual runtime behavior must be verified before describing even the preview as compiled/working.

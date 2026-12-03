@@ -1,0 +1,207 @@
+#![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
+mod background;
+
+use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path as RoutePath, Request, State}, http::{HeaderMap, StatusCode}, response::{Html, IntoResponse, Response}, routing::get, Json, Router};
+use background::{background_gain, music_volume, scan_mp3, session_action, ApiStatus, SessionAction, ShuffleBag, VolumeScale};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
+use tokio::sync::{watch, Mutex};
+use tower::ServiceExt;
+use tower_http::services::ServeFile;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Config {
+    paths: Paths,
+    server: Server,
+    background: Background,
+}
+#[derive(Deserialize)]
+struct Paths {
+    sound_player_html: PathBuf,
+    sound_manager_html: PathBuf,
+    bgm_default: PathBuf,
+    lol_game_cfg: PathBuf,
+    shuffle_state: PathBuf,
+}
+#[derive(Deserialize)]
+struct Server { port: u16, api_manager_port: u16 }
+#[derive(Deserialize)]
+struct Background { volume_scale: VolumeScale, fade_in_ms: u64, fade_out_ms: u64, duck_in_ms: u64, duck_out_ms: u64 }
+impl Config {
+    fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
+        let mut c: Self = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let root = path.parent().ok_or("missing config parent")?;
+        for p in [&mut c.paths.sound_player_html,&mut c.paths.sound_manager_html,&mut c.paths.bgm_default,&mut c.paths.lol_game_cfg,&mut c.paths.shuffle_state] {
+            if p.as_os_str().is_empty() { return Err("empty path".into()); }
+            if p.is_relative() { *p = root.join(&*p); }
+        }
+        // This is a preview, not the legacy replacement. Never bind its production port.
+        if c.server.port == 8787 || c.server.port == 0 || c.server.port == c.server.api_manager_port {
+            return Err("preview port must differ from legacy and API ports".into());
+        }
+        if [c.background.fade_in_ms,c.background.fade_out_ms,c.background.duck_in_ms,c.background.duck_out_ms].iter().any(|n| *n > 30000) {
+            return Err("fade durations must be 0..30000 ms".into());
+        }
+        Ok(c)
+    }
+}
+
+#[derive(Clone, Serialize)]
+struct Snapshot {
+    epoch: String,
+    session: Option<String>,
+    track_id: Option<String>,
+    track_name: Option<String>,
+    base: Option<f64>,
+    gain: f64,
+    active: bool,
+    fade_ms: u64,
+    api_connected: bool,
+}
+struct Runtime {
+    snap: Snapshot,
+    bag: ShuffleBag,
+    last_config: Option<String>,
+    next_retry: Instant,
+}
+struct App {
+    config: Config,
+    runtime: Mutex<Runtime>,
+    updates: watch::Sender<Snapshot>,
+    player: Mutex<()>,
+}
+impl App {
+    fn publish(&self, rt: &Runtime) { self.updates.send_replace(rt.snap.clone()); }
+    fn select(&self, rt: &mut Runtime) {
+        rt.snap.track_name = None;
+        rt.snap.track_id = None;
+        let Ok(songs) = scan_mp3(&self.config.paths.bgm_default) else { rt.next_retry=Instant::now()+Duration::from_secs(5); return; };
+        if let Some(song)=rt.bag.next(&songs) {
+            if let Err(e)=rt.bag.save(&self.config.paths.shuffle_state) { eprintln!("shuffle persistence failed: {e}"); }
+            rt.snap.track_name=Some(song);
+            rt.snap.track_id=Some(uuid::Uuid::new_v4().to_string());
+        }
+        rt.next_retry=Instant::now()+Duration::from_secs(5);
+    }
+}
+async fn run_inputs(app: Arc<App>) {
+    let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(1)).build().expect("HTTP client");
+    let url=format!("http://127.0.0.1:{}/api/status",app.config.server.api_manager_port);
+    let mut tick=tokio::time::interval(Duration::from_millis(500));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop {
+        tick.tick().await;
+        let cfg=tokio::fs::read_to_string(&app.config.paths.lol_game_cfg).await.ok();
+        let status=match client.get(&url).send().await {
+            Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),
+            _=>None,
+        };
+        let mut rt=app.runtime.lock().await;
+        let old=serde_json::to_string(&rt.snap).ok();
+        if let Some(cfg)=cfg {
+            if rt.last_config.as_ref()!=Some(&cfg) {
+                if let Some(v)=music_volume(&cfg,app.config.background.volume_scale) {
+                    rt.snap.base=Some(v);
+                    rt.last_config=Some(cfg);
+                    rt.snap.fade_ms=100;
+                }
+            }
+        }
+        rt.snap.api_connected=status.is_some();
+        if let Some(status)=status {
+            match session_action(&status,rt.snap.session.as_deref()) {
+                SessionAction::Start(id)=>{
+                    rt.snap.session=Some(id);
+                    rt.snap.active=true;
+                    rt.snap.fade_ms=app.config.background.fade_in_ms;
+                    app.select(&mut rt);
+                },
+                SessionAction::Stop if rt.snap.active=>{
+                    rt.snap.active=false;
+                    rt.snap.fade_ms=app.config.background.fade_out_ms;
+                    rt.snap.session=None;
+                },
+                _=>{},
+            }
+        }
+        if rt.snap.active && rt.snap.track_id.is_none() && Instant::now()>=rt.next_retry { app.select(&mut rt); }
+        // Internal MAIN/EXCEPTION integration is deliberately not yet wired.
+        // Preview only: no event audio is generated by this server.
+        rt.snap.gain=if rt.snap.active {background_gain(rt.snap.base.unwrap_or(0.0),false,false,false)} else {0.0};
+        if old!=serde_json::to_string(&rt.snap).ok() {app.publish(&rt);}
+    }
+}
+async fn health(State(app):State<Arc<App>>)->Json<Value>{
+    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.config.server.port}))
+}
+async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
+async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html).await }
+async fn control(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_manager_html).await }
+async fn html_file(path:&Path)->Response{
+    match tokio::fs::read_to_string(path).await {Ok(s)=>Html(s).into_response(),Err(_)=>(StatusCode::NOT_FOUND,"Configured HTML unavailable").into_response()}
+}
+async fn audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Request)->Response{
+    let path={
+        let rt=app.runtime.lock().await;
+        if rt.snap.track_id.as_deref()!=Some(id.as_str()) {return StatusCode::NOT_FOUND.into_response();}
+        let Some(name)=rt.snap.track_name.as_ref() else {return StatusCode::NOT_FOUND.into_response()};
+        app.config.paths.bgm_default.join(name)
+    };
+    let Ok(root)=tokio::fs::canonicalize(&app.config.paths.bgm_default).await else {return StatusCode::NOT_FOUND.into_response()};
+    let Ok(path)=tokio::fs::canonicalize(path).await else {return StatusCode::NOT_FOUND.into_response()};
+    if !path.starts_with(root) {return StatusCode::FORBIDDEN.into_response();}
+    match ServeFile::new(path).oneshot(req).await {
+        Ok(r)=>r.map(Body::new).into_response(),
+        Err(_)=>StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
+}
+async fn ws(State(app):State<Arc<App>>,headers:HeaderMap,upgrade:WebSocketUpgrade)->Response{
+    let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+    if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()) {return StatusCode::FORBIDDEN.into_response();}
+    upgrade.on_upgrade(move|socket|player_socket(app,socket)).into_response()
+}
+async fn player_socket(app:Arc<App>,mut socket:WebSocket){
+    // Exactly one playback client; control page uses read-only HTTP.
+    let Ok(_guard)=app.player.try_lock() else {let _=socket.close().await;return};
+    let mut rx=app.updates.subscribe();
+    let first=rx.borrow_and_update().clone();
+    if socket.send(Message::Text(serde_json::to_string(&first).unwrap().into())).await.is_err(){return;}
+    loop{
+        tokio::select!{
+            update=rx.changed()=>{
+                if update.is_err(){break;}
+                let snap=rx.borrow_and_update().clone();
+                if socket.send(Message::Text(serde_json::to_string(&snap).unwrap().into())).await.is_err(){break;}
+            }
+            msg=socket.recv()=>{
+                let Some(Ok(Message::Text(s)))=msg else {break;};
+                let Ok(v)=serde_json::from_str::<Value>(&s) else {continue;};
+                if v["action"]!="ended" {continue;}
+                let mut rt=app.runtime.lock().await;
+                if rt.snap.active && v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) && v["track_id"].as_str().is_some() && v["track_id"].as_str()==rt.snap.track_id.as_deref(){
+                    rt.snap.fade_ms=app.config.background.fade_in_ms;
+                    app.select(&mut rt);
+                    app.publish(&rt);
+                }
+            }
+        }
+    }
+}
+#[tokio::main]
+async fn main()->Result<(),Box<dyn std::error::Error>>{
+    let args:Vec<_>=std::env::args_os().collect();
+    let cfg=args.windows(2).find(|w|w[0]=="--config").map(|w|PathBuf::from(&w[1])).ok_or("use --config <path>")?;
+    let config=Config::load(&std::fs::canonicalize(cfg)?)?;
+    let port=config.server.port;
+    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:None,gain:0.0,active:false,fade_ms:0,api_connected:false};
+    let (updates,_)=watch::channel(snap.clone());
+    let bag=ShuffleBag::load(&config.paths.shuffle_state);
+    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now()}),updates,player:Mutex::new(())});
+    let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
+    tokio::spawn(run_inputs(app.clone()));
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/ws/background-preview",get(ws)).with_state(app);
+    axum::serve(listener,router).await?;
+    Ok(())
+}

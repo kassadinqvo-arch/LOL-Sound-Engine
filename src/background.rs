@@ -1,0 +1,152 @@
+use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
+use std::{collections::HashSet, path::{Path, PathBuf}};
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VolumeScale { Fraction, Percent }
+
+// Explicit scale avoids mistaking a 1% value for 100%.
+pub fn music_volume(text: &str, scale: VolumeScale) -> Option<f64> {
+    let mut result = None;
+    for line in text.lines() {
+        let Some((key, raw)) = line.trim().split_once('=') else { continue };
+        if !key.trim().eq_ignore_ascii_case("MusicVolume") { continue; }
+        let n = raw.trim().parse::<f64>().ok()?;
+        let v = match scale { VolumeScale::Fraction => n, VolumeScale::Percent => n / 100.0 };
+        if !v.is_finite() || !(0.0..=1.0).contains(&v) { return None; }
+        result = Some(v);
+    }
+    result
+}
+
+pub fn background_gain(base: f64, owner: bool, retiring: bool, exception: bool) -> f64 {
+    base.clamp(0.0, 1.0) * if owner || retiring || exception { 0.2 } else { 1.0 }
+}
+
+pub fn scan_mp3(dir: &Path) -> std::io::Result<Vec<String>> {
+    let mut names = Vec::new();
+    for item in std::fs::read_dir(dir)? {
+        let item = item?;
+        if !item.file_type()?.is_file() { continue; }
+        let p = item.path();
+        if p.extension().and_then(|s| s.to_str()).is_some_and(|s| s.eq_ignore_ascii_case("mp3")) {
+            if let Some(name) = item.file_name().to_str() { names.push(name.to_owned()); }
+        }
+    }
+    names.sort();
+    Ok(names)
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct ShuffleBag {
+    remaining: Vec<String>,
+    known: Vec<String>,
+    last: Option<String>,
+}
+impl ShuffleBag {
+    pub fn next(&mut self, catalog: &[String]) -> Option<String> {
+        let allowed: HashSet<&str> = catalog.iter().map(String::as_str).collect();
+        self.remaining.retain(|s| allowed.contains(s.as_str()));
+        let known: HashSet<&str> = self.known.iter().map(String::as_str).collect();
+        let mut added: Vec<String> = catalog.iter().filter(|s| !known.contains(s.as_str())).cloned().collect();
+        added.shuffle(&mut rand::thread_rng());
+        self.remaining.extend(added);
+        self.known = catalog.to_vec();
+        if self.remaining.is_empty() {
+            self.remaining = catalog.to_vec();
+            self.remaining.shuffle(&mut rand::thread_rng());
+        }
+        if self.remaining.len() > 1 && self.remaining.last() == self.last.as_ref() {
+            let last = self.remaining.len() - 1;
+            self.remaining.swap(0, last);
+        }
+        let selected = self.remaining.pop()?;
+        self.last = Some(selected.clone());
+        Some(selected)
+    }
+    pub fn load(path: &Path) -> Self {
+        std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str(&s).ok())
+            .or_else(|| std::fs::read_to_string(backup_path(path)).ok().and_then(|s| serde_json::from_str(&s).ok()))
+            .unwrap_or_default()
+    }
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
+        let tmp = path.with_extension("tmp");
+        let backup = backup_path(path);
+        let data = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        std::fs::write(&tmp, data)?;
+        if path.exists() {
+            if backup.exists() { std::fs::remove_file(&backup)?; }
+            std::fs::rename(path, &backup)?;
+        }
+        if let Err(err) = std::fs::rename(&tmp, path) {
+            if backup.exists() { let _ = std::fs::rename(&backup, path); }
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+fn backup_path(path: &Path) -> PathBuf { path.with_extension("bak") }
+
+#[derive(Deserialize, Debug)]
+pub struct ApiStatus { pub manager: Manager, pub lol: Lol }
+#[derive(Deserialize, Debug)]
+pub struct Manager { pub instance_id: String }
+#[derive(Deserialize, Debug)]
+pub struct Lol {
+    pub in_game: bool,
+    pub session_id: u64,
+    pub game_end_event_seen: bool,
+    pub reconnect_pending: bool,
+    pub game_time: Option<f64>,
+}
+#[derive(Debug, PartialEq)]
+pub enum SessionAction { Hold, Start(String), Stop }
+pub fn session_action(status: &ApiStatus, current: Option<&str>) -> SessionAction {
+    if status.lol.game_end_event_seen { return SessionAction::Stop; }
+    if status.lol.reconnect_pending { return SessionAction::Hold; }
+    if !status.lol.in_game { return SessionAction::Stop; }
+    // Wait for a valid game clock rather than starting on a loading probe.
+    if !status.lol.game_time.is_some_and(|t| t.is_finite() && t >= 0.0) { return SessionAction::Hold; }
+    let id = format!("{}:{}", status.manager.instance_id, status.lol.session_id);
+    if current == Some(id.as_str()) { SessionAction::Hold } else { SessionAction::Start(id) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test] fn volume_is_exact_and_read_only() {
+        assert_eq!(music_volume("MasterVolume=1\nMusicVolume=0.75\n", VolumeScale::Fraction), Some(0.75));
+        assert_eq!(music_volume("MusicVolume=75", VolumeScale::Percent), Some(0.75));
+        assert_eq!(music_volume("MusicVolume=1", VolumeScale::Percent), Some(0.01));
+        assert_eq!(music_volume("MusicVolume=NaN", VolumeScale::Fraction), None);
+        assert_eq!(music_volume("SfxVolume=1", VolumeScale::Fraction), None);
+    }
+    #[test] fn duck_does_not_stack() {
+        for (a,b,c) in [(true,false,false),(false,true,false),(false,false,true),(true,true,true)] {
+            assert!((background_gain(0.75,a,b,c)-0.15).abs()<1e-9);
+            assert!((background_gain(0.50,a,b,c)-0.10).abs()<1e-9);
+        }
+        assert_eq!(background_gain(0.75,false,false,false),0.75);
+    }
+    #[test] fn shuffle_no_repeat_and_arbitrary_names() {
+        let songs = vec!["任意名稱.mp3".into(),"BGM (live).MP3".into(),"曲.mp3".into()];
+        let mut bag = ShuffleBag::default();
+        let round: Vec<_>=(0..3).map(|_|bag.next(&songs).unwrap()).collect();
+        assert_eq!(round.iter().collect::<HashSet<_>>().len(),3);
+        let saved = serde_json::to_string(&bag).unwrap();
+        let mut restored: ShuffleBag=serde_json::from_str(&saved).unwrap();
+        assert_ne!(restored.next(&songs).as_ref(),round.last());
+        assert_eq!(restored.next(&[]),None);
+    }
+    #[test] fn reconnect_does_not_stop_and_end_wins() {
+        let mut s = ApiStatus {manager:Manager{instance_id:"test".into()},lol:Lol{in_game:true,session_id:1,game_end_event_seen:false,reconnect_pending:false,game_time:Some(10.0)}};
+        assert_eq!(session_action(&s,None),SessionAction::Start("test:1".into()));
+        assert_eq!(session_action(&s,Some("test:1")),SessionAction::Hold);
+        s.lol.in_game=false; s.lol.reconnect_pending=true;
+        assert_eq!(session_action(&s,Some("test:1")),SessionAction::Hold);
+        s.lol.game_end_event_seen=true;
+        assert_eq!(session_action(&s,Some("test:1")),SessionAction::Stop);
+    }
+}

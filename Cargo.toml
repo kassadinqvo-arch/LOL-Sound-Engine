@@ -1,0 +1,20 @@
+[package]
+name = "lol-sound-engine"
+version = "0.1.0-alpha.1"
+edition = "2021"
+publish = false
+
+[[bin]]
+name = "LOL_Sound_Engine"
+path = "src/main.rs"
+
+[dependencies]
+axum = { version = "0.8", features = ["ws"] }
+tokio = { version = "1", features = ["full"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", default-features = false, features = ["json"] }
+rand = "0.8"
+tower = { version = "0.5", features = ["util"] }
+tower-http = { version = "0.6", features = ["fs"] }
+uuid = { version = "1", features = ["v4"] }

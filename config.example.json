@@ -1,0 +1,21 @@
+{
+  "paths": {
+    "engine_exe": "./LOL_Sound_Engine.exe",
+    "sound_player_html": "./web/Sound_Player.html",
+    "sound_manager_html": "./web/Sound_Manager.html",
+    "bgm_default": "./assets/bgm/default",
+    "lol_game_cfg": "./local-game.cfg",
+    "shuffle_state": "./background-shuffle.local.json"
+  },
+  "server": {
+    "port": 18787,
+    "api_manager_port": 8790
+  },
+  "background": {
+    "volume_scale": "fraction",
+    "fade_in_ms": 3000,
+    "fade_out_ms": 3000,
+    "duck_in_ms": 1000,
+    "duck_out_ms": 2000
+  }
+}
