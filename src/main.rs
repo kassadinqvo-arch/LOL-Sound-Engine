@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod background;
 
-use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path as RoutePath, Request, State}, http::{HeaderMap, StatusCode}, response::{Html, IntoResponse, Response}, routing::get, Json, Router};
+use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path as RoutePath, Request, State}, http::{HeaderMap, StatusCode}, middleware::{self, Next}, response::{Html, IntoResponse, Response}, routing::get, Json, Router};
 use background::{background_gain, music_volume, scan_mp3, session_action, ApiStatus, SessionAction, ShuffleBag, VolumeScale};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -133,6 +133,13 @@ async fn run_inputs(app: Arc<App>) {
         if old!=serde_json::to_string(&rt.snap).ok() {app.publish(&rt);}
     }
 }
+async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
+    let expected = format!("127.0.0.1:{}", app.config.server.port);
+    if req.headers().get("host").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    next.run(req).await
+}
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
     Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.config.server.port}))
 }
@@ -176,7 +183,11 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                 if socket.send(Message::Text(serde_json::to_string(&snap).unwrap().into())).await.is_err(){break;}
             }
             msg=socket.recv()=>{
-                let Some(Ok(Message::Text(s)))=msg else {break;};
+                let s = match msg {
+                    Some(Ok(Message::Text(s))) => s,
+                    Some(Ok(Message::Ping(_) | Message::Pong(_) | Message::Binary(_))) => continue,
+                    _ => break,
+                };
                 let Ok(v)=serde_json::from_str::<Value>(&s) else {continue;};
                 if v["action"]!="ended" {continue;}
                 let mut rt=app.runtime.lock().await;
@@ -201,7 +212,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now()}),updates,player:Mutex::new(())});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     tokio::spawn(run_inputs(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/ws/background-preview",get(ws)).with_state(app);
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).await?;
     Ok(())
 }

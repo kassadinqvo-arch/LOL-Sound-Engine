@@ -73,6 +73,7 @@ impl ShuffleBag {
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
         if let Some(p) = path.parent() { std::fs::create_dir_all(p)?; }
         let tmp = path.with_extension("tmp");
+        if path == tmp || path == backup_path(path) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid shuffle state extension")); }
         let backup = backup_path(path);
         let data = serde_json::to_vec(self).map_err(std::io::Error::other)?;
         std::fs::write(&tmp, data)?;
@@ -139,6 +140,15 @@ mod tests {
         let mut restored: ShuffleBag=serde_json::from_str(&saved).unwrap();
         assert_ne!(restored.next(&songs).as_ref(),round.last());
         assert_eq!(restored.next(&[]),None);
+    }
+    #[test] fn catalog_changes_preserve_unplayed_tracks() {
+        let mut bag=ShuffleBag::default();
+        let initial=vec!["a.mp3".into(),"b.mp3".into()];
+        let first=bag.next(&initial).unwrap();
+        let remaining=initial.iter().find(|x| **x!=first).unwrap().clone();
+        let changed=vec![remaining.clone(),"new.mp3".into()];
+        let played: HashSet<_>=(0..2).map(|_|bag.next(&changed).unwrap()).collect();
+        assert_eq!(played,changed.into_iter().collect());
     }
     #[test] fn reconnect_does_not_stop_and_end_wins() {
         let mut s = ApiStatus {manager:Manager{instance_id:"test".into()},lol:Lol{in_game:true,session_id:1,game_end_event_seen:false,reconnect_pending:false,game_time:Some(10.0)}};
