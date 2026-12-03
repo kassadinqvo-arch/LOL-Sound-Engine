@@ -2,7 +2,7 @@
 mod background;
 
 use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path as RoutePath, Request, State}, http::{HeaderMap, StatusCode}, middleware::{self, Next}, response::{Html, IntoResponse, Response}, routing::get, Json, Router};
-use background::{background_gain, music_volume, scan_mp3, session_action, ApiStatus, SessionAction, ShuffleBag, VolumeScale};
+use background::{background_gain, music_volume, scan_mp3, session_action, ApiStatus, SessionAction, Category, CategoryHistory, VolumeScale};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{path::{Path, PathBuf}, sync::Arc, time::{Duration, Instant}};
@@ -62,7 +62,7 @@ struct Snapshot {
 }
 struct Runtime {
     snap: Snapshot,
-    bag: ShuffleBag,
+    bag: CategoryHistory,
     last_config: Option<String>,
     next_retry: Instant,
 }
@@ -78,7 +78,7 @@ impl App {
         rt.snap.track_name = None;
         rt.snap.track_id = None;
         let Ok(songs) = scan_mp3(&self.config.paths.bgm_default) else { rt.next_retry=Instant::now()+Duration::from_secs(5); return; };
-        if let Some(song)=rt.bag.next(&songs) {
+        if let Some(song)=rt.bag.next(Category::FullGame, &songs) {
             if let Err(e)=rt.bag.save(&self.config.paths.shuffle_state) { eprintln!("shuffle persistence failed: {e}"); }
             rt.snap.track_name=Some(song);
             rt.snap.track_id=Some(uuid::Uuid::new_v4().to_string());
@@ -212,7 +212,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let port=config.server.port;
     let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:None,gain:0.0,active:false,fade_ms:0,api_connected:false};
     let (updates,_)=watch::channel(snap.clone());
-    let bag=ShuffleBag::load(&config.paths.shuffle_state);
+    let bag=CategoryHistory::load(&config.paths.shuffle_state);
     let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now()}),updates,player:Mutex::new(())});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     tokio::spawn(run_inputs(app.clone()));

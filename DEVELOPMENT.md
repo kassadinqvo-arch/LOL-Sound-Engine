@@ -21,3 +21,6 @@ Windows preview CI succeeded at e1a782b (run 47159035734). This increment adds s
 
 ## Playback recovery follow-up
 CI run 47169339757 succeeded for 338d6a5. Preview now reports media failures with epoch and track identity, clears the failed selection and retries after five seconds instead of stalling indefinitely. Shuffle sidecars append suffixes to the full filename to avoid same-stem collisions; older .bak sidecars are not migrated. Added sidecar naming regression test. Browser recovery and Windows CI remain to be verified. No dependency changes. Legacy sources and MAIN/EXCEPTION integration remain outstanding.
+
+## Category history increment
+Verified CI 47170879123 passed tests, Windows release build and artifact upload. Runtime now persists category-keyed shuffle bags and migrates existing single-bag state to FullGame. Six additional categories have independent persisted history and regression coverage; only FullGame is selected by runtime, as thresholds are undefined. Category directory configuration and event switching are not implemented. No new dependencies. CI and OBS validation of this increment pending. Legacy API source remains unavailable.

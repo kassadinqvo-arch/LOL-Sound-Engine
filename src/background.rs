@@ -1,6 +1,6 @@
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, path::{Path, PathBuf}};
+use std::{collections::{HashMap, HashSet}, path::{Path, PathBuf}};
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -71,11 +71,15 @@ impl ShuffleBag {
             .unwrap_or_default()
     }
     pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        save_state(self, path)
+    }
+}
+fn save_state<T: Serialize>(state: &T, path: &Path) -> std::io::Result<()> {
         if let Some(p) = path.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p)?; }
         let tmp = sibling_path(path, ".tmp");
         if path == tmp || path == backup_path(path) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid shuffle state extension")); }
         let backup = backup_path(path);
-        let data = serde_json::to_vec(self).map_err(std::io::Error::other)?;
+        let data = serde_json::to_vec(state).map_err(std::io::Error::other)?;
         std::fs::write(&tmp, data)?;
         if path.exists() {
             if backup.exists() { std::fs::remove_file(&backup)?; }
@@ -86,8 +90,8 @@ impl ShuffleBag {
             return Err(err);
         }
         Ok(())
-    }
 }
+
 fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
@@ -168,5 +172,64 @@ mod tests {
         assert_eq!(session_action(&s,Some("test:1")),SessionAction::Hold);
         s.lol.game_end_event_seen=true;
         assert_eq!(session_action(&s,Some("test:1")),SessionAction::Stop);
+    }
+}
+
+#[derive(Clone, Copy, Debug, Hash, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Category { FullGame, Ahead12, Behind12, Ahead22, Behind22, Ahead32, Behind32 }
+
+#[derive(Default, Serialize, Deserialize)]
+pub struct CategoryHistory {
+    bags: HashMap<Category, ShuffleBag>,
+}
+impl CategoryHistory {
+    pub fn next(&mut self, category: Category, catalog: &[String]) -> Option<String> {
+        self.bags.entry(category).or_default().next(catalog)
+    }
+    pub fn load(path: &Path) -> Self {
+        for candidate in [path.to_path_buf(), backup_path(path)] {
+            if let Ok(data) = std::fs::read_to_string(candidate) {
+                if let Ok(history) = serde_json::from_str::<Self>(&data) { return history; }
+                if let Ok(old) = serde_json::from_str::<ShuffleBag>(&data) {
+                    return Self { bags: HashMap::from([(Category::FullGame, old)]) };
+                }
+            }
+        }
+        Self::default()
+    }
+    pub fn save(&self, path: &Path) -> std::io::Result<()> {
+        save_state(self, path)
+    }
+}
+#[cfg(test)]
+mod category_tests {
+    use super::*;
+    #[test]
+    fn independent_categories_survive_serialization() {
+        let songs = vec!["a.mp3".to_owned(), "b.mp3".to_owned()];
+        let mut history = CategoryHistory::default();
+        let first = history.next(Category::FullGame, &songs).unwrap();
+        for category in [Category::Ahead12, Category::Behind12, Category::Ahead22, Category::Behind22, Category::Ahead32, Category::Behind32] {
+            let a = history.next(category, &songs).unwrap();
+            assert_ne!(a, history.next(category, &songs).unwrap());
+        }
+        let mut restored: CategoryHistory = serde_json::from_str(&serde_json::to_string(&history).unwrap()).unwrap();
+        assert_ne!(first, restored.next(Category::FullGame, &songs).unwrap());
+    }
+    #[test]
+    fn migrates_existing_full_game_history() {
+        let dir = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("history.json");
+        let songs = vec!["a.mp3".to_owned(), "b.mp3".to_owned()];
+        let mut old = ShuffleBag::default();
+        let first = old.next(&songs).unwrap();
+        old.save(&path).unwrap();
+        let mut history = CategoryHistory::load(&path);
+        assert_ne!(first, history.next(Category::FullGame, &songs).unwrap());
+        history.save(&path).unwrap();
+        assert!(serde_json::from_str::<CategoryHistory>(&std::fs::read_to_string(&path).unwrap()).is_ok());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
