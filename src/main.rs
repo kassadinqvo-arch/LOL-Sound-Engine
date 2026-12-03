@@ -164,7 +164,7 @@ async fn ws(State(app):State<Arc<App>>,headers:HeaderMap,upgrade:WebSocketUpgrad
 }
 async fn player_socket(app:Arc<App>,mut socket:WebSocket){
     // Exactly one playback client; control page uses read-only HTTP.
-    let Ok(_guard)=app.player.try_lock() else {let _=socket.close().await;return};
+    let Ok(_guard)=app.player.try_lock() else {let _=socket.send(Message::Close(None)).await;return};
     let mut rx=app.updates.subscribe();
     let first=rx.borrow_and_update().clone();
     if socket.send(Message::Text(serde_json::to_string(&first).unwrap().into())).await.is_err(){return;}
