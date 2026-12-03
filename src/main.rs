@@ -22,8 +22,29 @@ struct Paths {
     sound_player_html: PathBuf,
     sound_manager_html: PathBuf,
     bgm_default: PathBuf,
+    #[serde(default)]
+    bgm_categories: CategoryPaths,
     lol_game_cfg: PathBuf,
     shuffle_state: PathBuf,
+}
+#[derive(Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CategoryPaths {
+    advantage_12: Option<PathBuf>,
+    disadvantage_12: Option<PathBuf>,
+    advantage_22: Option<PathBuf>,
+    disadvantage_22: Option<PathBuf>,
+    advantage_32: Option<PathBuf>,
+    disadvantage_32: Option<PathBuf>,
+}
+impl CategoryPaths {
+    fn resolve(&mut self, root: &Path) -> Result<(), &'static str> {
+        for p in [&mut self.advantage_12, &mut self.disadvantage_12, &mut self.advantage_22, &mut self.disadvantage_22, &mut self.advantage_32, &mut self.disadvantage_32].into_iter().flatten() {
+            if p.as_os_str().is_empty() { return Err("empty category path"); }
+            if p.is_relative() { *p = root.join(&*p); }
+        }
+        Ok(())
+    }
 }
 #[derive(Deserialize)]
 struct Server { port: u16, api_manager_port: u16 }
@@ -37,6 +58,7 @@ impl Config {
             if p.as_os_str().is_empty() { return Err("empty path".into()); }
             if p.is_relative() { *p = root.join(&*p); }
         }
+        c.paths.bgm_categories.resolve(root)?;
         // This is a preview, not the legacy replacement. Never bind its production port.
         if c.server.port == 8787 || c.server.port == 0 || c.server.port == c.server.api_manager_port {
             return Err("preview port must differ from legacy and API ports".into());
@@ -219,4 +241,33 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod config_tests {
+    use super::*;
+    #[test]
+    fn category_paths_resolve_without_enabling_switches() {
+        let root = std::env::temp_dir().join("engine-config");
+        let absolute = root.join("absolute");
+        let mut paths = CategoryPaths {
+            advantage_12: Some(PathBuf::from("music/12")),
+            disadvantage_32: Some(absolute.clone()),
+            ..Default::default()
+        };
+        paths.resolve(&root).unwrap();
+        assert_eq!(paths.advantage_12, Some(root.join("music/12")));
+        assert_eq!(paths.disadvantage_32, Some(absolute));
+        assert!(paths.advantage_22.is_none());
+        paths.advantage_22 = Some(PathBuf::new());
+        assert!(paths.resolve(&root).is_err());
+    }
+    #[test]
+    fn old_config_without_categories_remains_valid() {
+        let p: Paths = serde_json::from_value(json!({
+            "sound_player_html":"player.html","sound_manager_html":"manager.html",
+            "bgm_default":"music","lol_game_cfg":"game.cfg","shuffle_state":"state.json"
+        })).unwrap();
+        assert!(p.bgm_categories.advantage_12.is_none());
+    }
 }

@@ -24,3 +24,6 @@ CI run 47169339757 succeeded for 338d6a5. Preview now reports media failures wit
 
 ## Category history increment
 Verified CI 47170879123 passed tests, Windows release build and artifact upload. Runtime now persists category-keyed shuffle bags and migrates existing single-bag state to FullGame. Six additional categories have independent persisted history and regression coverage; only FullGame is selected by runtime, as thresholds are undefined. Category directory configuration and event switching are not implemented. No new dependencies. CI and OBS validation of this increment pending. Legacy API source remains unavailable.
+
+## Category directory configuration
+Verified CI 47191216744 for ef9bff1: tests, release build, packaging and artifact 15767013489 succeeded. Optional six category directories now deserialize and resolve relative to the config directory or preserve absolute paths; old configs remain accepted and empty paths are rejected. Regression tests cover resolution and backward compatibility. Only FullGame is active; no thresholds or category switching added. No dependency changes; full dependency audit and legacy compatibility remain outstanding. New CI pending.
