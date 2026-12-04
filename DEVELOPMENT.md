@@ -33,3 +33,6 @@ Added Web Audio gain scheduling with native fallback, retained media on socket d
 
 ## Browser regression gate
 Added Chromium tests using generated PCM audio and the real preview HTML, covering native fallback, gain scheduling, reconnect continuity and stop. Windows CI runs these before packaging. The test fixture supplies the WebSocket protocol; Rust end-to-end integration and MP3/OBS verification remain pending. Browser dependency pinned to Playwright 1.56.1; full dependency audit pending. No private assets included.
+
+## Real engine integration gate
+Verified prior CI 47313255517 succeeded. Added Windows CI integration test launching the built Rust executable, local synthetic API Manager, generated MP3 files and real Chromium player. Checks HTTP Range, Host rejection, invalid/stale track IDs, MusicVolume read-only updates, API loss and reconnect retention, duplicate end events, shuffle advancement and GameEnd fade. No new package dependencies; requires ffmpeg on runner. New CI pending. Legacy MAIN/EXCEPTION sources and full dependency audit still outstanding.
