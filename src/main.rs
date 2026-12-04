@@ -389,8 +389,8 @@ async fn rescan_resources(State(app):State<Arc<App>>,headers:HeaderMap)->Respons
  if let Some(c)=c{refresh_resources(&app,c,true).await;}Json(json!({"ok":true})).into_response()
 }
 async fn event_catalog(State(app):State<Arc<App>>)->Json<Value>{
- let mut names:Vec<String>=app.config.event_sounds.keys().cloned().collect();let mut events=Vec::new();let mut error=None;
- let (catalog,err)={let mut guard=app.event_store.lock().await;if let Some(store)=guard.as_mut(){(Some(store.refresh()),store.error.clone())}else{(None,None)}};error=err;
+ let mut names:Vec<String>=app.config.event_sounds.keys().cloned().collect();let mut events=Vec::new();
+ let (catalog,error)={let mut guard=app.event_store.lock().await;if let Some(store)=guard.as_mut(){(Some(store.refresh()),store.error.clone())}else{(None,None)}};
  if let (Some(c),Some(root))=(catalog,&app.config.paths.event_root){
   refresh_resources(&app,c.clone(),false).await;
   for (id,d) in &c.events{
@@ -661,7 +661,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let pool_state=PoolState::load(&pool_state_path);
     let volume_path=background::sibling_path(&config.paths.shuffle_state,".volumes.json");let volumes=Volumes::load(&volume_path);
     let output_path=background::sibling_path(&config.paths.shuffle_state,".output.json");
-    let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or(config.output);
+    let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or_else(||config.output.clone());
     let source_path=background::sibling_path(&config.paths.shuffle_state,".source.json");
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
     let app=Arc::new(App{config,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});

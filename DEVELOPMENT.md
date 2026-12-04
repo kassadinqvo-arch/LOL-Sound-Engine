@@ -84,3 +84,6 @@ Added optional delay (0–300s), cancel_on_events, opt-in MAIN level6_grace and 
 
 ## Native launcher tabs and tray
 Added Windows tray icon with Show/Web/Stop/Exit menu, close-to-tray option (default enabled, explicit save), native Overview/Paths/Source/Output/Advanced pages, live source/output apply and refresh from worker with owned-PID check, stop synchronizes persisted settings and avoids issuing shutdown to an unrelated service on the same port. Hidden-window restore is driven by tray event handler and egui viewport wake. New tray-icon and reqwest blocking feature pinned/declared; actual Windows tray behavior and build remain to verify. Port and manager-file changes still require restart; no live wallpaper yet. Native calls have bounded 700ms timeouts on explicit actions, not periodic polling. No system hardware monitoring.
+
+## Windows CI ownership fix
+Run 47380869117 failed in Rust compilation before unit tests with E0382: OutputSettings gained an owned device name and is no longer Copy. Clone the default config output lazily instead of partially moving config. Removed unused Channel import and redundant catalog error assignment. All new dependencies compiled before this error. No feature removed; subsequent full CI pending.

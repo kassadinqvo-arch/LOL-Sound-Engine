@@ -1,5 +1,5 @@
 //! Declarative rules with three-valued evaluation (unknown never triggers).
-use crate::{catalog::{Catalog,Condition,Predicate,Trigger},events::Channel};
+use crate::catalog::{Catalog,Condition,Predicate,Trigger};
 use serde_json::{Value,json};
 use std::{collections::HashMap,time::{Duration,Instant}};
 fn field<'a>(v:&'a Value,name:&str)->Option<&'a Value>{
