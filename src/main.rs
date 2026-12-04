@@ -1,7 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod background;
 mod events;
-use events::{Channel, DeckView, Mixer, Sound};
+use events::{Channel, DeckView, Envelope, Mixer, Sound};
 use std::collections::BTreeMap;
 
 use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path as RoutePath, Request, State}, http::{HeaderMap, StatusCode}, middleware::{self, Next}, response::{Html, IntoResponse, Response}, routing::get, Json, Router};
@@ -179,6 +179,11 @@ async fn run_inputs(app: Arc<App>) {
         if old!=serde_json::to_string(&rt.snap).ok() {app.publish(&rt);}
     }
 }
+async fn run_mixer(app:Arc<App>){
+    let mut tick=tokio::time::interval(Duration::from_millis(100));
+    tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();rt.mixer.tick(Instant::now());app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
+}
 async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let expected = format!("127.0.0.1:{}", app.config.server.port);
     if req.headers().get("host").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
@@ -215,27 +220,32 @@ async fn event_catalog(State(app):State<Arc<App>>)->Json<Value>{
 }
 #[derive(Deserialize)]
 #[serde(tag="action",rename_all="snake_case",deny_unknown_fields)]
-enum EventCommand { Play {channel:Channel,name:String}, Stop {channel:Channel} }
+enum EventCommand { Play {channel:Channel,name:String}, Handoff {name:String,cut_delay_ms:u64,fade_ms:u64,envelope:Option<Envelope>}, Stop {channel:Channel} }
 async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Json<EventCommand>)->Response{
     let expected=format!("http://127.0.0.1:{}",app.config.server.port);
     if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
-    match cmd {
-        EventCommand::Play{channel,name}=>{
+    let (channel,name,handoff)=match cmd {
+        EventCommand::Stop{channel}=>{
+            let mut rt=app.runtime.lock().await;
+            if rt.mixer.stop(channel){app.sync_events(&mut rt);app.publish(&rt);}
+            return Json(json!({"ok":true})).into_response();
+        },
+        EventCommand::Play{channel,name}=>(channel,name,None),
+        EventCommand::Handoff{name,cut_delay_ms,fade_ms,envelope}=>{
+            if cut_delay_ms>60000||fade_ms>10000||envelope.as_ref().is_some_and(|e|!e.valid()){return StatusCode::BAD_REQUEST.into_response();}
+            (Channel::Main,name,Some((cut_delay_ms,fade_ms,envelope)))
+        }
+    };
+    {
             let Some(sound)=app.config.event_sounds.get(&name) else{return (StatusCode::NOT_FOUND,Json(json!({"ok":false,"reason":"UNKNOWN_SOUND"}))).into_response()};
             let Some(root)=app.config.paths.event_root.as_ref() else{return StatusCode::NOT_FOUND.into_response()};
             let Ok(root)=tokio::fs::canonicalize(root).await else{return StatusCode::NOT_FOUND.into_response()};
             let Ok(file)=tokio::fs::canonicalize(root.join(&sound.file)).await else{return StatusCode::NOT_FOUND.into_response()};
             if !file.starts_with(&root)||!file.is_file(){return StatusCode::FORBIDDEN.into_response();}
             let mut rt=app.runtime.lock().await;
-            let id=rt.mixer.play(channel,name,file,sound.volume);
+            let id=if let Some((cut,fade,envelope))=handoff{rt.mixer.handoff(name,file,sound.volume,cut,fade,envelope)}else{rt.mixer.play(channel,name,file,sound.volume)};
             app.sync_events(&mut rt);app.publish(&rt);
             Json(json!({"ok":true,"playback_id":id})).into_response()
-        },
-        EventCommand::Stop{channel}=>{
-            let mut rt=app.runtime.lock().await;
-            if rt.mixer.stop(channel){app.sync_events(&mut rt);app.publish(&rt);}
-            Json(json!({"ok":true})).into_response()
-        }
     }
 }
 async fn event_audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Request)->Response{
@@ -271,6 +281,16 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                     _ => break,
                 };
                 let Ok(v)=serde_json::from_str::<Value>(&s) else {continue;};
+                if v["action"]=="event_position" {
+                    let mut rt=app.runtime.lock().await;
+                    if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) {
+                        if let (Some(id),Some(pos))=(v["playback_id"].as_str(),v["position_ms"].as_f64()){
+                            let old=rt.snap.event_decks.clone();rt.mixer.position(id,pos);app.sync_events(&mut rt);
+                            if old!=rt.snap.event_decks{app.publish(&rt);}
+                        }
+                    }
+                    continue;
+                }
                 if v["action"]=="event_ended" || v["action"]=="event_failed" {
                     let mut rt=app.runtime.lock().await;
                     if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) && v["playback_id"].as_str().is_some_and(|id|rt.mixer.terminal(id)) {app.sync_events(&mut rt);app.publish(&rt);}
@@ -303,6 +323,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default()}),updates,player:Mutex::new(())});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     tokio::spawn(run_inputs(app.clone()));
+    tokio::spawn(run_mixer(app.clone()));
     let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).await?;
     Ok(())
