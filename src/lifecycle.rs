@@ -1,0 +1,23 @@
+use serde_json::{json,Value};
+use std::{collections::{VecDeque,HashMap},time::{SystemTime,UNIX_EPOCH}};
+use crate::events::DeckView;
+#[derive(Default)]pub struct Journal{seq:u64,events:VecDeque<Value>,playing:HashMap<String,(u64,u64)>}
+impl Journal{
+ pub fn observe(&mut self,d:&DeckView,pos:u64,duration:u64){
+  let first=!self.playing.contains_key(&d.id);
+  self.playing.insert(d.id.clone(),(pos,duration));
+  if first{self.emit("PLAYING",d,None,None);}
+ }
+ pub fn position(&self,id:&str)->Option<(u64,u64)>{self.playing.get(id).copied()}
+ pub fn emit(&mut self,state:&str,d:&DeckView,reason:Option<&str>,replacement:Option<&str>){
+  let (position,duration)=self.position(&d.id).unwrap_or_default();
+  self.seq+=1;self.events.push_back(json!({"seq":self.seq,"state":state,"channel":d.channel,"name":d.name,"playback_id":d.id,"command_id":null,"reason":reason,"method":if state=="ENDED"{"natural"}else{"preview"},"fade_ms":d.fade_ms,"replaced_by":replacement,"replacement_play_delay_ms":null,"position_ms":position,"duration_ms":duration,"context":null,"wall_time":SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs_f64()}));
+  if self.events.len()>1000{self.events.pop_front();}
+  if matches!(state,"ENDED"|"INTERRUPTED"|"FAILED"){self.playing.remove(&d.id);}
+ }
+ pub fn response(&self,epoch:&str,after:u64,client:Option<&str>)->Value{
+  let resync=client.is_some_and(|c|!c.is_empty()&&c!=epoch)||after>self.seq||self.events.front().and_then(|e|e["seq"].as_u64()).is_some_and(|s|after<s.saturating_sub(1));
+  let events:Vec<_>=if resync{vec![]}else{self.events.iter().filter(|e|e["seq"].as_u64().unwrap_or(0)>after).cloned().collect()};
+  json!({"ok":true,"epoch":epoch,"seq":self.seq,"resync":resync,"events":events})
+ }
+}

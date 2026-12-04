@@ -9,7 +9,7 @@ pub enum Channel { Main, Exception }
 #[serde(deny_unknown_fields)]
 pub struct Sound { pub file: PathBuf, pub volume: f64 }
 
-#[derive(Clone, Copy, Debug, Deserialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Envelope { pub voice_start_ms:u64, pub start_gain_pct:f64, pub pre_voice_gain_pct:f64, pub final_ramp_ms:u64 }
 impl Envelope {
@@ -69,7 +69,7 @@ impl Timeline {
 struct Deck{view:DeckView,file:PathBuf,base:f64,pos:f64,timeline:Timeline,envelope:Option<Envelope>}
 struct Retiring{deck:Deck,cut:Instant,finish:Instant,fade_ms:u64}
 #[derive(Default)]
-pub struct Mixer{main:Option<Deck>,exception:Option<Deck>,retiring:Vec<Retiring>,restore:Option<Instant>}
+pub struct Mixer{main:Option<Deck>,exception:Option<Deck>,retiring:Vec<Retiring>,restore:Option<Instant>,release:Option<(String,Instant,u64)>}
 impl Mixer {
     pub fn busy(&self)->bool{self.main.is_some()||self.exception.is_some()||!self.retiring.is_empty()}
     pub fn views(&self)->Vec<DeckView>{
@@ -89,6 +89,10 @@ impl Mixer {
             Channel::Exception=>{self.exception=Some(deck);self.restore=None;self.refresh(Instant::now(),0);}
         }
         id
+    }
+    pub fn schedule_release(&mut self,id:&str,delay:u64,fade:u64)->bool{
+        if !self.main.as_ref().is_some_and(|d|d.view.id==id){return false;}
+        self.release=Some((id.to_owned(),Instant::now()+Duration::from_millis(delay),fade));true
     }
     pub fn handoff(&mut self,name:String,file:PathBuf,volume:f64,cut_ms:u64,fade_ms:u64,envelope:Option<Envelope>)->String{
         let now=Instant::now();
@@ -122,6 +126,9 @@ impl Mixer {
         self.tick(Instant::now());
     }
     pub fn tick(&mut self,now:Instant){
+        if self.release.as_ref().is_some_and(|(_,when,_)|now>=*when){
+            if let Some((id,_,fade_ms))=self.release.take(){if self.main.as_ref().is_some_and(|d|d.view.id==id){if let Some(mut deck)=self.main.take(){deck.view.retiring=true;self.retiring.push(Retiring{deck,cut:now,finish:now+Duration::from_millis(fade_ms),fade_ms});}}}
+        }
         self.refresh(now,100);
         for r in &mut self.retiring{
             if now>=r.cut&&r.deck.view.gain!=0.0{r.deck.view.gain=0.0;r.deck.view.fade_ms=r.fade_ms;}

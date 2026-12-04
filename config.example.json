@@ -14,7 +14,8 @@
       "advantage_32": "./assets/bgm/advantage_32",
       "disadvantage_32": "./assets/bgm/disadvantage_32"
     },
-    "event_root": "./assets/events"
+    "event_root": "./assets/events",
+    "handoff_profiles": null
   },
   "server": {
     "port": 18787,

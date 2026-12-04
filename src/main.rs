@@ -1,10 +1,14 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 mod background;
 mod events;
+mod profiles;
+mod lifecycle;
+use profiles::Profiles;
+use lifecycle::Journal;
 use events::{Channel, DeckView, Envelope, Mixer, Sound};
 use std::collections::BTreeMap;
 
-use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path as RoutePath, Request, State}, http::{HeaderMap, StatusCode}, middleware::{self, Next}, response::{Html, IntoResponse, Response}, routing::get, Json, Router};
+use axum::{body::Body, extract::{ws::{Message, WebSocket, WebSocketUpgrade}, Path as RoutePath, Query, OriginalUri, Request, State}, http::{HeaderMap, StatusCode}, middleware::{self, Next}, response::{Html, IntoResponse, Response}, routing::get, Json, Router};
 use background::{background_gain, music_volume, scan_mp3, session_action, ApiStatus, SessionAction, Category, CategoryHistory, VolumeScale};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -33,6 +37,8 @@ struct Paths {
     shuffle_state: PathBuf,
     #[serde(default)]
     event_root: Option<PathBuf>,
+    #[serde(default)]
+    handoff_profiles: Option<PathBuf>,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -70,6 +76,7 @@ impl Config {
             if p.as_os_str().is_empty() {return Err("empty event root".into());}
             if p.is_relative(){*p=root.join(&*p);}
         }
+        if let Some(p)=&mut c.paths.handoff_profiles {if p.is_relative(){*p=root.join(&*p);}}
         if !c.event_sounds.is_empty() && c.paths.event_root.is_none(){return Err("event_root required for event_sounds".into());}
         for (name,sound) in &c.event_sounds {
             if name.trim()!=name || name.is_empty() || name.len()>128 || !sound.volume.is_finite() || !(0.0..=1.0).contains(&sound.volume) || sound.file.as_os_str().is_empty() || !sound.file.extension().and_then(|x|x.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("mp3")) {return Err("invalid event sound".into());}
@@ -104,7 +111,10 @@ struct Runtime {
     last_config: Option<String>,
     next_retry: Instant,
     mixer: Mixer,
+    journal: Journal,
+    pending_cross: Option<PendingCross>,
 }
+struct PendingCross{name:String,file:PathBuf,volume:f64,at:Instant,fade:u64,envelope:Option<Envelope>}
 struct App {
     config: Config,
     runtime: Mutex<Runtime>,
@@ -115,7 +125,12 @@ impl App {
     fn sync_events(&self,rt:&mut Runtime){
         let was_busy=!rt.snap.event_decks.is_empty();
         let busy=rt.mixer.busy();
-        rt.snap.event_decks=rt.mixer.views();
+        let next=rt.mixer.views();
+        for d in &rt.snap.event_decks {
+            if let Some(n)=next.iter().find(|n|n.id==d.id){if n.retiring&&n.gain==0.0&&d.gain!=0.0{rt.journal.emit("FADING",n,Some("PREEMPTED_SAFE_HANDOFF"),None);}}
+            else if rt.journal.position(&d.id).is_some(){rt.journal.emit("INTERRUPTED",d,Some("REPLACED_OR_STOPPED"),next.iter().find(|n|n.channel==d.channel&&!n.retiring).map(|n|n.name.as_str()));}
+        }
+        rt.snap.event_decks=next;
         if rt.snap.active && was_busy!=busy {
             rt.snap.gain=background_gain(rt.snap.base.unwrap_or(0.0),busy,false,false);
             rt.snap.fade_ms=if busy{self.config.background.duck_in_ms}else{self.config.background.duck_out_ms};
@@ -182,7 +197,7 @@ async fn run_inputs(app: Arc<App>) {
 async fn run_mixer(app:Arc<App>){
     let mut tick=tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();rt.mixer.tick(Instant::now());app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
+    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
 }
 async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let expected = format!("127.0.0.1:{}", app.config.server.port);
@@ -220,13 +235,17 @@ async fn event_catalog(State(app):State<Arc<App>>)->Json<Value>{
 }
 #[derive(Deserialize)]
 #[serde(tag="action",rename_all="snake_case",deny_unknown_fields)]
-enum EventCommand { Play {channel:Channel,name:String}, Handoff {name:String,cut_delay_ms:u64,fade_ms:u64,envelope:Option<Envelope>}, Stop {channel:Channel} }
+enum EventCommand { Auto {name:String,#[serde(default)] level6:bool}, Release {playback_id:String,cut_delay_ms:u64,fade_ms:u64}, Play {channel:Channel,name:String}, Handoff {name:String,cut_delay_ms:u64,fade_ms:u64,envelope:Option<Envelope>}, Stop {channel:Channel} }
 async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Json<EventCommand>)->Response{
     let expected=format!("http://127.0.0.1:{}",app.config.server.port);
     if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
+    let mut auto_mode=None;
     let (channel,name,handoff)=match cmd {
+        EventCommand::Release{playback_id,cut_delay_ms,fade_ms}=>{if cut_delay_ms>60000||fade_ms>10000{return StatusCode::BAD_REQUEST.into_response();}let mut rt=app.runtime.lock().await;let ok=rt.mixer.schedule_release(&playback_id,cut_delay_ms,fade_ms);return Json(json!({"ok":ok})).into_response();},
+        EventCommand::Auto{name,level6}=>{auto_mode=Some(level6);(Channel::Main,name,None)},
         EventCommand::Stop{channel}=>{
             let mut rt=app.runtime.lock().await;
+            if channel==Channel::Main{rt.pending_cross=None;}
             if rt.mixer.stop(channel){app.sync_events(&mut rt);app.publish(&rt);}
             return Json(json!({"ok":true})).into_response();
         },
@@ -243,9 +262,21 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
             let Ok(file)=tokio::fs::canonicalize(root.join(&sound.file)).await else{return StatusCode::NOT_FOUND.into_response()};
             if !file.starts_with(&root)||!file.is_file(){return StatusCode::FORBIDDEN.into_response();}
             let mut rt=app.runtime.lock().await;
+            if channel==Channel::Main{rt.pending_cross=None;}
+            if let Some(level6)=auto_mode{
+                let profiles=match Profiles::load(app.config.paths.handoff_profiles.as_deref()){Ok(p)=>p,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"reason":e}))).into_response()};
+                let current=rt.snap.event_decks.iter().find(|d|d.channel==Channel::Main&&!d.retiring).cloned();
+                let pos=current.as_ref().and_then(|d|rt.journal.position(&d.id));
+                if level6 {if let Some(g)=profiles.grace(current.as_ref().zip(pos).map(|(d,(p,len))|(d.name.as_str(),p,len)),&name){
+                    if let Some((d,early))=current.as_ref().zip(g.early_release.as_ref()){rt.mixer.schedule_release(&d.id,early.cut_delay_ms,early.fade_ms);}
+                    rt.pending_cross=Some(PendingCross{name:name.clone(),file,volume:sound.volume,at:Instant::now()+Duration::from_millis(g.cross_start_delay_ms),fade:g.cross_ms,envelope:g.incoming_envelope});
+                    return Json(json!({"ok":true,"scheduled":true,"name":name,"grace_window_ms":g.total_grace_ms,"cross_start_ms":g.cross_start_delay_ms,"cross_ms":g.cross_ms,"grace_plan":g})).into_response();
+                }}
+                if let Some((d,(p,_)))=current.as_ref().zip(pos){let plan=profiles.auto(&d.name,&name,p);let id=rt.mixer.handoff(name.clone(),file,sound.volume,plan.cut_delay_ms,plan.fade_ms,plan.incoming_envelope);app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":true,"name":name,"channel":"main","playback_id":id,"plan":plan})).into_response();}
+            }
             let id=if let Some((cut,fade,envelope))=handoff{rt.mixer.handoff(name,file,sound.volume,cut,fade,envelope)}else{rt.mixer.play(channel,name,file,sound.volume)};
             app.sync_events(&mut rt);app.publish(&rt);
-            Json(json!({"ok":true,"playback_id":id})).into_response()
+            Json(json!({"ok":true,"playback_id":id,"channel":channel})).into_response()
     }
 }
 async fn event_audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Request)->Response{
@@ -285,6 +316,7 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                     let mut rt=app.runtime.lock().await;
                     if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) {
                         if let (Some(id),Some(pos))=(v["playback_id"].as_str(),v["position_ms"].as_f64()){
+                            if let Some(d)=rt.snap.event_decks.iter().find(|d|d.id==id).cloned(){rt.journal.observe(&d,pos.max(0.0) as u64,v["duration_ms"].as_u64().unwrap_or(0));}
                             let old=rt.snap.event_decks.clone();rt.mixer.position(id,pos);app.sync_events(&mut rt);
                             if old!=rt.snap.event_decks{app.publish(&rt);}
                         }
@@ -293,7 +325,7 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                 }
                 if v["action"]=="event_ended" || v["action"]=="event_failed" {
                     let mut rt=app.runtime.lock().await;
-                    if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) && v["playback_id"].as_str().is_some_and(|id|rt.mixer.terminal(id)) {app.sync_events(&mut rt);app.publish(&rt);}
+                    if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) {if let Some(d)=rt.snap.event_decks.iter().find(|d|Some(d.id.as_str())==v["playback_id"].as_str()).cloned(){if rt.mixer.terminal(&d.id){let state=if v["action"]=="event_failed"{"FAILED"}else if d.retiring{"INTERRUPTED"}else{"ENDED"};rt.journal.emit(state,&d,Some(if state=="ENDED"{"NATURAL_END"}else{"PLAYER_TERMINAL"}),None);app.sync_events(&mut rt);app.publish(&rt);}}}
                     continue;
                 }
                 if v["action"]!="ended" && v["action"]!="failed" {continue;}
@@ -311,6 +343,55 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
         }
     }
 }
+
+#[derive(Deserialize,Default)]
+#[serde(default)]
+struct LifecycleQuery{after:u64,wait_ms:u64,epoch:Option<String>}
+async fn lifecycle_events(State(app):State<Arc<App>>,Query(q):Query<LifecycleQuery>)->Json<Value>{
+ let until=Instant::now()+Duration::from_millis(q.wait_ms.min(30000));
+ loop{
+  let result={let rt=app.runtime.lock().await;rt.journal.response(&rt.snap.epoch,q.after,q.epoch.as_deref())};
+  if result["resync"]==true||result["seq"].as_u64().unwrap_or(0)>q.after||Instant::now()>=until{return Json(result);}
+  tokio::time::sleep(Duration::from_millis(100)).await;
+ }
+}
+async fn legacy_status(State(app):State<Arc<App>>,OriginalUri(uri):OriginalUri)->Json<Value>{
+ let rt=app.runtime.lock().await;
+ let status=|channel:Channel|{
+  let d=rt.snap.event_decks.iter().find(|d|d.channel==channel&&!d.retiring);
+  let info=d.and_then(|d|rt.journal.position(&d.id));
+  let (position,duration)=info.unwrap_or_default();
+  json!({"channel":channel,"status":if info.is_some(){"PLAYING"}else if d.is_some(){"OPENING"}else{"STOPPED"},"current_sound":d.map(|d|d.name.as_str()),"playback_id":d.map(|d|d.id.as_str()),"position_ms":position,"duration_ms":duration,"player_connected":app.player.try_lock().is_err(),"current_label":d.map(|d|d.name.as_str()),"effective_volume":d.map_or(0.0,|d|d.gain*100.0)})
+ };
+ Json(match uri.path(){"/api/exception-status"=>status(Channel::Exception),"/api/all-status"=>json!({"main":status(Channel::Main),"exception":status(Channel::Exception)}),_=>status(Channel::Main)})
+}
+async fn legacy_post(State(app):State<Arc<App>>,mut headers:HeaderMap,OriginalUri(uri):OriginalUri,Json(v):Json<Value>)->Response{
+ let origin=format!("http://127.0.0.1:{}",app.config.server.port);
+ // Native loopback clients do not send Origin. Browser requests must match it.
+ if headers.get("origin").is_some_and(|h|h.to_str().ok()!=Some(origin.as_str())){return StatusCode::FORBIDDEN.into_response();}
+ headers.insert("origin",origin.parse().unwrap());
+ let name=v["name"].as_str().unwrap_or("").trim().to_uppercase();
+ let cmd=match uri.path(){
+  "/api/play"|"/api/main-play"=>EventCommand::Auto{name,level6:false},
+  "/api/main-test-play"=>EventCommand::Auto{name,level6:true},
+  "/api/exception-play"=>EventCommand::Play{channel:Channel::Exception,name},
+  "/api/stop"|"/api/main-stop"=>EventCommand::Stop{channel:Channel::Main},
+  "/api/exception-stop"=>EventCommand::Stop{channel:Channel::Exception},
+  "/api/main-handoff"=>{
+   let envelope=if v["incoming_envelope"].is_object()&&v["incoming_envelope"]["enabled"]!=false{
+    let mut e=v["incoming_envelope"].clone();if let Some(obj)=e.as_object_mut(){obj.remove("enabled");}
+    match serde_json::from_value::<Envelope>(e){Ok(e)=>Some(e),Err(_)=>return StatusCode::BAD_REQUEST.into_response()}
+   }else{None};
+   EventCommand::Handoff{name,cut_delay_ms:v["cut_delay_ms"].as_u64().unwrap_or(0),fade_ms:v["fade_ms"].as_u64().unwrap_or(150),envelope}
+  },
+  "/api/main-schedule-release"=>EventCommand::Release{playback_id:v["playback_id"].as_str().unwrap_or("").into(),cut_delay_ms:v["cut_delay_ms"].as_u64().unwrap_or(0),fade_ms:v["fade_ms"].as_u64().unwrap_or(120)},
+  "/api/main-fade-stop"=>{let mut rt=app.runtime.lock().await;rt.pending_cross=None;let id=rt.snap.event_decks.iter().find(|d|d.channel==Channel::Main&&!d.retiring).map(|d|d.id.clone());let ok=id.is_none_or(|id|rt.mixer.schedule_release(&id,0,v["duration_ms"].as_u64().unwrap_or(300).min(10000)));return Json(json!({"ok":ok})).into_response();},
+  "/api/stop-all"=>{let mut rt=app.runtime.lock().await;rt.pending_cross=None;rt.mixer.stop(Channel::Main);rt.mixer.stop(Channel::Exception);app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":true})).into_response();},
+  _=>return (StatusCode::NOT_IMPLEMENTED,Json(json!({"ok":false,"reason":"PREVIEW_UNSUPPORTED"}))).into_response()
+ };
+ event_command(State(app),headers,Json(cmd)).await
+}
+
 #[tokio::main]
 async fn main()->Result<(),Box<dyn std::error::Error>>{
     let args:Vec<_>=std::env::args_os().collect();
@@ -320,11 +401,11 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:None,gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new()};
     let (updates,_)=watch::channel(snap.clone());
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
-    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default()}),updates,player:Mutex::new(())});
+    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None}),updates,player:Mutex::new(())});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).await?;
     Ok(())
 }

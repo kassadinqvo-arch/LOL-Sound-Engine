@@ -89,7 +89,7 @@ setInterval(()=>{
   if(!ws||ws.readyState!==WebSocket.OPEN||!epoch)return;
   for(const [id,d] of eventPlayers){
     if(!eventPending.has(id)&&!d.audio.paused&&Number.isFinite(d.audio.currentTime))
-      ws.send(JSON.stringify({action:"event_position",epoch,playback_id:id,position_ms:d.audio.currentTime*1000}));
+      ws.send(JSON.stringify({action:"event_position",epoch,playback_id:id,position_ms:d.audio.currentTime*1000,duration_ms:Number.isFinite(d.audio.duration)?Math.round(d.audio.duration*1000):0}));
   }
 },100);
 let playGeneration=0;
