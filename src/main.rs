@@ -43,6 +43,7 @@ struct Config {
     #[serde(default)]
     source: Option<game_source::SourceConfig>,
     #[serde(default)] output: OutputSettings,
+    #[serde(default,rename="launcher")] _launcher: Value,
 }
 #[derive(Clone,Deserialize,Serialize)]
 #[serde(default,deny_unknown_fields)]
@@ -262,7 +263,7 @@ async fn run_inputs(app: Arc<App>) {
                 let delay=t.delay.map_or(0,|x|x.0);
                 let scheduled={
                   let mut rt=app.runtime.lock().await;
-                  if rt.snap.session.as_deref()!=Some(&session)||!rt.delayed.permits(d.channel,d.priority){continue;}
+                  if rt.snap.session.as_deref()!=Some(session.as_str())||!rt.delayed.permits(d.channel,d.priority){continue;}
                   if delay>0{rt.delayed.schedule(delayed::Pending{id:id.clone(),channel:d.channel,priority:d.priority,session:session.clone(),due:Instant::now()+Duration::from_millis(delay),cancel:t.cancel_on_events.clone()})}else{false}
                 };
                 let accepted=if delay>0{scheduled}else{dispatch_rule(&app,&c,&id,&session).await};
