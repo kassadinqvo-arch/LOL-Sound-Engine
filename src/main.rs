@@ -8,6 +8,7 @@ mod event_store;
 mod game_source;
 mod rules;
 #[cfg(windows)] mod native_audio;
+#[cfg(windows)] mod launcher;
 use std::sync::atomic::{AtomicBool,Ordering};
 use event_store::{Store,SaveError};
 use catalog::Catalog;
@@ -84,7 +85,7 @@ struct Server { port: u16, api_manager_port: u16, #[serde(default)] vima_final_c
 struct Background { volume_scale: VolumeScale, fade_in_ms: u64, fade_out_ms: u64, duck_in_ms: u64, duck_out_ms: u64 }
 impl Config {
     fn load(path: &Path) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut c: Self = serde_json::from_str(&std::fs::read_to_string(path)?)?;
+        let mut c: Self = serde_json::from_value(catalog::parse_jsonc(&std::fs::read_to_string(path)?)?)?;
         let root = path.parent().ok_or("missing config parent")?;
         for p in [&mut c.paths.sound_player_html,&mut c.paths.sound_manager_html,&mut c.paths.bgm_default,&mut c.paths.lol_game_cfg,&mut c.paths.shuffle_state] {
             if p.as_os_str().is_empty() { return Err("empty path".into()); }
@@ -263,10 +264,10 @@ async fn health(State(app):State<Arc<App>>)->Json<Value>{
     Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.config.server.port,"pid":std::process::id()}))
 }
 async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
-async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html).await }
-async fn control(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_manager_html).await }
-async fn html_file(path:&Path)->Response{
-    match tokio::fs::read_to_string(path).await {Ok(s)=>Html(s).into_response(),Err(_)=>(StatusCode::NOT_FOUND,"Configured HTML unavailable").into_response()}
+async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html,include_str!("../web/Sound_Player.html")).await }
+async fn control(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_manager_html,include_str!("../web/Sound_Manager.html")).await }
+async fn html_file(path:&Path,fallback:&str)->Response{
+    match tokio::fs::read_to_string(path).await {Ok(s)=>Html(s).into_response(),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Html(fallback.to_owned()).into_response(),Err(_)=>(StatusCode::NOT_FOUND,"Configured HTML unavailable").into_response()}
 }
 async fn audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Request)->Response{
     let path={
@@ -510,14 +511,17 @@ async fn legacy_post(State(app):State<Arc<App>>,mut headers:HeaderMap,OriginalUr
  event_command(State(app),headers,Json(cmd)).await
 }
 
-#[tokio::main]
-async fn main()->Result<(),Box<dyn std::error::Error>>{
+fn main()->Result<(),Box<dyn std::error::Error>>{
+ #[cfg(windows)] if !std::env::args_os().any(|a|a=="--config"){return launcher::run();}
+ tokio::runtime::Builder::new_multi_thread().enable_all().build()?.block_on(engine_main())
+}
+async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let args:Vec<_>=std::env::args_os().collect();
     let cfg=args.windows(2).find(|w|w[0]=="--config").map(|w|PathBuf::from(&w[1])).ok_or("use --config <path>")?;
     let config=Config::load(&std::fs::canonicalize(cfg)?)?;
     let store=config.paths.events_file.as_ref().map(|p|Store::open(p.clone())).transpose().map_err(|e|format!("Events JSONC: {e}"))?;
     let port=config.server.port;
-    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:None,gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),source:None};
+    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),source:None};
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
