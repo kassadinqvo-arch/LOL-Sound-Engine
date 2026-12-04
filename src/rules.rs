@@ -36,6 +36,7 @@ impl Rules{
   // Caller tries descending priority; only consume an accepted channel.
   list.into_iter().map(|(id,_)|id.clone()).collect()
  }
+ pub fn available(&self,c:&Catalog,id:&str,session:&str,now:Instant)->bool{self.session.as_deref()==Some(session)&&c.events.get(id).is_some_and(|d|d.enabled&&d.trigger.as_ref().is_some_and(|t|t.max_per_game.is_none_or(|max|self.accepted.get(id).copied().unwrap_or(0)<max))&&!self.last.get(id).is_some_and(|last|now.saturating_duration_since(*last)<Duration::from_millis(d.cooldown.map_or(0,|x|x.0))))}
  pub fn accepted(&mut self,id:&str,now:Instant){self.last.insert(id.into(),now);let n=self.accepted.entry(id.into()).or_default();*n=n.saturating_add(1);}
 }
 #[cfg(test)]mod tests{use super::*;use serde_json::json;

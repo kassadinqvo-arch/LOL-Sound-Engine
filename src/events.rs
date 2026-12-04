@@ -71,8 +71,10 @@ impl Timeline {
 }
 struct Deck{view:DeckView,file:PathBuf,base:f64,pos:f64,timeline:Timeline,envelope:Option<Envelope>,late_rule:Option<Rule>}
 struct Retiring{deck:Deck,cut:Instant,finish:Instant,fade_ms:u64}
+#[derive(Clone,Copy)]struct Duck{ratio:f64,restore_ms:u64}
+impl Default for Duck{fn default()->Self{Self{ratio:0.7,restore_ms:2000}}}
 #[derive(Default)]
-pub struct Mixer{main:Option<Deck>,exception:Option<Deck>,retiring:Vec<Retiring>,restore:Option<Instant>,release:Option<(String,Instant,u64)>}
+pub struct Mixer{main:Option<Deck>,exception:Option<Deck>,retiring:Vec<Retiring>,restore:Option<Instant>,duck:Duck,release:Option<(String,Instant,u64)>}
 impl Mixer {
     pub fn busy(&self)->bool{self.main.is_some()||self.exception.is_some()||!self.retiring.is_empty()}
     pub fn views(&self)->Vec<DeckView>{
@@ -84,6 +86,7 @@ impl Mixer {
     pub fn play(&mut self,channel:Channel,name:String,file:PathBuf,volume:f64)->String{
         self.insert(channel,name,file,volume,None)
     }
+    pub fn set_exception_duck(&mut self,id:&str,ratio:f64,restore_ms:u64){if self.exception.as_ref().is_some_and(|d|d.view.id==id){self.duck=Duck{ratio:ratio.clamp(0.0,1.0),restore_ms};self.refresh(Instant::now(),0);}}
     pub fn set_late_rule(&mut self,id:&str,rule:Option<Rule>){if let Some(d)=self.main.as_mut().filter(|d|d.view.id==id){d.late_rule=rule;d.timeline=Timeline::default();self.refresh(Instant::now(),0);}}
     fn insert(&mut self,channel:Channel,name:String,file:PathBuf,volume:f64,envelope:Option<Envelope>)->String{
         let id=uuid::Uuid::new_v4().to_string();
@@ -91,7 +94,7 @@ impl Mixer {
         let deck=Deck{view:DeckView{id:id.clone(),name,channel,gain:volume,fade_ms:0,retiring:false,paused:false,seek:None},file,base:volume,pos:0.0,timeline:Timeline::default(),envelope,late_rule:rule(&name_for_rule)};
         match channel{
             Channel::Main=>{self.main=Some(deck);self.refresh(Instant::now(),0);}
-            Channel::Exception=>{self.exception=Some(deck);self.restore=None;self.refresh(Instant::now(),0);}
+            Channel::Exception=>{self.exception=Some(deck);self.duck=Duck::default();self.restore=None;self.refresh(Instant::now(),0);}
         }
         id
     }
@@ -116,12 +119,12 @@ impl Mixer {
     }
     fn refresh(&mut self,now:Instant,fade_ms:u64){
         let exception=self.exception.is_some();
-        let restoring=self.restore.map(|start|now.saturating_duration_since(start).as_secs_f64()/2.0);
+        let restoring=self.restore.map(|start|if self.duck.restore_ms==0{1.0}else{now.saturating_duration_since(start).as_secs_f64()*1000.0/self.duck.restore_ms as f64});
         if restoring.is_some_and(|p|p>=1.0){self.restore=None;}
         if let Some(d)=&mut self.main{
             let blocked=exception||self.restore.is_some();
             let timeline=d.late_rule.map_or(1.0,|r|d.timeline.ratio(r,d.pos,blocked));
-            let ratio=if exception{0.7}else if let Some(p)=restoring.filter(|p|*p<1.0){0.7+(timeline-0.7)*p}else{timeline};
+            let ratio=if exception{self.duck.ratio}else if let Some(p)=restoring.filter(|p|*p<1.0){self.duck.ratio+(timeline-self.duck.ratio)*p}else{timeline};
             let safe=d.envelope.map_or(1.0,|e|e.gain(d.pos));
             let next=(d.base*ratio*safe).clamp(0.0,1.0);
             if (d.view.gain-next).abs()>1e-8{d.view.gain=next;d.view.fade_ms=fade_ms;}
@@ -197,6 +200,7 @@ mod tests{
         m.set_late_rule(&id,Some(Rule{start:100.0,fade:100.0,target:0.2}));m.position(&id,200.0);close(m.views()[0].gain,0.2);
         m.set_late_rule(&id,None);close(m.views()[0].gain,1.0);
     }
+    #[test]fn configurable_exception(){let mut m=Mixer::default();m.play(Channel::Main,"M".into(),"a.mp3".into(),0.8);let id=m.play(Channel::Exception,"E".into(),"e.mp3".into(),1.0);m.set_exception_duck(&id,0.4,0);close(m.views()[0].gain,0.32);m.terminal(&id);close(m.views()[0].gain,0.8);}
     #[test]fn safe_zone_envelope(){
         let e=Envelope{voice_start_ms:1000,start_gain_pct:8.0,pre_voice_gain_pct:80.0,final_ramp_ms:100};
         assert!(e.valid());close(e.gain(0.0),0.08);close(e.gain(900.0),0.8);close(e.gain(950.0),0.9);close(e.gain(1000.0),1.0);

@@ -38,3 +38,6 @@
     }
   }
 }
+
+// 進階 trigger 選用：delay: "0.1s"、cancel_on_events: ["GameEnd"]、level6_grace: true（MAIN）。
+// EXCEPTION 可設定 exception_duck: {"main_percent":70,"restore":"2s"}。
