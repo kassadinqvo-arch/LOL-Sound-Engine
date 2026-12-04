@@ -7,6 +7,7 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let path=root.join("Settings.jsonc");
  let mut cfg=std::fs::read_to_string(&path).ok().and_then(|s|crate::catalog::parse_jsonc(&s).ok()).unwrap_or_else(||serde_json::from_str(include_str!("../config.example.json")).expect("embedded config"));
  if let Ok(raw)=std::fs::read_to_string(crate::background::sibling_path(&root.join("Data").join("shuffle.json"),".output.json")){if let Ok(v)=serde_json::from_str::<crate::OutputSettings>(&raw){cfg["output"]=json!(v);}}
+ if let Ok(raw)=std::fs::read_to_string(crate::background::sibling_path(&root.join("Data").join("shuffle.json"),".source.json")){if let Ok(v)=serde_json::from_str::<crate::game_source::SourceConfig>(&raw){cfg["source"]=json!(v);}}
  let mut fonts=egui::FontDefinitions::default();
  for file in ["C:/Windows/Fonts/msyh.ttc","C:/Windows/Fonts/mingliu.ttc","C:/Windows/Fonts/simhei.ttf"]{
   if let Ok(bytes)=std::fs::read(file){fonts.font_data.insert("cjk".into(),egui::FontData::from_owned(bytes).into());fonts.families.entry(egui::FontFamily::Proportional).or_default().push("cjk".into());fonts.families.entry(egui::FontFamily::Monospace).or_default().push("cjk".into());break;}
@@ -48,6 +49,7 @@ impl Launcher{
   crate::background::save_state(&self.cfg,&self.path)?;
   // The persisted output state is authoritative; explicitly apply the user's launcher settings.
   crate::background::save_state(&self.cfg["output"],&crate::background::sibling_path(&shuffle,".output.json"))?;
+  crate::background::save_state(&self.cfg["source"],&crate::background::sibling_path(&shuffle,".source.json"))?;
   self.child=Some(Command::new(std::env::current_exe()?).arg("--config").arg(&self.path).spawn()?);
   Ok(())
  }

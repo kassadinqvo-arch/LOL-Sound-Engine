@@ -33,7 +33,7 @@ impl Reader{
     if let Ok(r)=r.error_for_status(){if let Ok(status)=r.json::<ApiStatus>().await{
      let data=if status.lol.in_game&&!status.lol.reconnect_pending{self.local.get(format!("{base}/api/cache/allgamedata")).send().await.ok().and_then(|r|r.error_for_status().ok()).map(|r|async move{r.json::<Value>().await.ok()})}else{None};
      let data=match data{Some(f)=>f.await.and_then(|v|{if v["session_id"].as_u64()!=Some(status.lol.session_id)||v["cache"]["ok"]!=true||v["cache"]["age_ms"].as_u64().is_none_or(|n|n>3000){None}else{Some(v["cache"]["data"].clone())}}),None=>None};
-     return Some(Input{status,data,source:"custom"});
+     if !c.fallback_official||(!status.lol.reconnect_pending&&(!status.lol.in_game||data.is_some())){return Some(Input{status,data,source:"custom"});}
     }}
    }
    if !c.fallback_official{return None;}
@@ -47,20 +47,37 @@ impl Reader{
  }
 }
 #[derive(Default)]
+pub struct MatchIdentity{serial:u64,active:bool,clock:Option<f64>,source_key:Option<String>,anchor:Option<(u64,i64)>,last_seen:Option<std::time::Instant>}
+impl MatchIdentity{
+ pub fn observe(&mut self,status:&ApiStatus,data:Option<&Value>)->Option<String>{
+  if status.lol.reconnect_pending{return self.active.then(||format!("match:{}",self.serial));}
+  if status.lol.game_end_event_seen||!status.lol.in_game{self.active=false;return None;}
+  let clock=status.lol.game_time.filter(|t|t.is_finite()&&*t>=0.0)?;
+  let key=format!("{}:{}",status.manager.instance_id,status.lol.session_id);
+  let anchor=data.and_then(|d|d["events"]["Events"].as_array()).and_then(|a|a.iter().find(|e|e["EventName"]=="GameStart")).and_then(|e|Some((e["EventID"].as_u64()?,(e["EventTime"].as_f64()?*1000.0).round() as i64)));
+  let elapsed=self.last_seen.map_or(0.0,|t|t.elapsed().as_secs_f64());
+  let new=!self.active||self.clock.is_some_and(|old|clock+15.0<old)||self.anchor.zip(anchor).is_some_and(|(a,b)|a!=b)||(self.source_key.as_ref()!=Some(&key)&&elapsed>60.0);
+  if new{self.serial=self.serial.wrapping_add(1);self.anchor=None;}
+  self.active=true;self.clock=Some(clock);self.source_key=Some(key);self.anchor=anchor.or(self.anchor);self.last_seen=Some(std::time::Instant::now());
+  Some(format!("match:{}",self.serial))
+ }
+ pub fn expire(&mut self){self.active=false;}
+}
+#[derive(Default)]
 pub struct Cursor{source:Option<String>,session:Option<String>,seen:HashSet<u64>}
 impl Cursor{
  pub fn events(&mut self,source:&str,session:&str,data:&Value)->Vec<Value>{
   let Some(events)=data["events"]["Events"].as_array()else{return vec![]};
-  let changed=self.source.as_deref()!=Some(source)||self.session.as_deref()!=Some(session);
-  let initial=self.source.is_none();let switching=self.source.as_deref().is_some_and(|s|s!=source);
-  if changed{self.seen.clear();self.source=Some(source.into());self.session=Some(session.into());}
+  let changed=self.session.as_deref()!=Some(session);
+  let initial=self.source.is_none();
+  if changed{self.seen.clear();}
+  self.source=Some(source.into());self.session=Some(session.into());
   let mut out=Vec::new();
   for e in events{
    let Some(id)=e["EventID"].as_u64()else{continue};if !self.seen.insert(id){continue;}
    // Baseline on first attach/source change, but allow fresh GameStart on a later match.
    let fresh=e["EventTime"].as_f64().zip(data["gameData"]["gameTime"].as_f64()).is_some_and(|(t,now)|now>=t&&now-t<=3.0);
-   if (initial||switching||changed)&&!fresh{continue;}
-   if initial||switching{continue;}
+   if initial{continue;}
    if !fresh{continue;}
    out.push(normalize(e,data));
   }
@@ -77,6 +94,10 @@ fn normalize(e:&Value,data:&Value)->Value{
 }
 #[cfg(test)]mod tests{
  use super::*;
+ #[test]fn source_switch_keeps_match(){
+  let mut m=MatchIdentity::default();let mut s=ApiStatus{manager:Manager{instance_id:"a".into()},lol:Lol{in_game:true,session_id:1,game_end_event_seen:false,reconnect_pending:false,game_time:Some(100.0)}};
+  let a=m.observe(&s,None);s.manager.instance_id="b".into();s.lol.game_time=Some(101.0);assert_eq!(a,m.observe(&s,None));s.lol.game_time=Some(1.0);assert_ne!(a,m.observe(&s,None));
+ }
  #[test]fn baseline_and_dedupe(){
   let mut c=Cursor::default();let mut d=json!({"gameData":{"gameTime":10},"activePlayer":{"riotId":"me#x"},"events":{"Events":[{"EventID":1,"EventTime":9,"EventName":"ChampionKill"}]}});
   assert!(c.events("official","1",&d).is_empty());
