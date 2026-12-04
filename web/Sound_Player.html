@@ -6,8 +6,9 @@
 let audio,context,gain,source,track=null,epoch=null,latest=null,ws,pending=null,revision=0,frame=0,timer=0,level=0,envelope=null;
 function makeAudio(){
   audio=new Audio();audio.preload="auto";audio.volume=0;
-  audio.addEventListener("ended",()=>report("ended"));
-  audio.addEventListener("error",()=>{if(audio.error)report("failed");});
+  const element=audio;
+  audio.addEventListener("ended",()=>{if(audio===element&&element.ended)report("ended");});
+  audio.addEventListener("error",()=>{if(audio===element&&element.error)report("failed");});
 }
 makeAudio();
 function initGraph(){

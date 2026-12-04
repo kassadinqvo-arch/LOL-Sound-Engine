@@ -30,3 +30,6 @@ Verified CI 47191216744 for ef9bff1: tests, release build, packaging and artifac
 
 ## Player gain increment
 Added Web Audio gain scheduling with native fallback, retained media on socket disconnect, and queued terminal events for reconnect. Preview only; browser regression tests and CI verification still pending.
+
+## Browser regression gate
+Added Chromium tests using generated PCM audio and the real preview HTML, covering native fallback, gain scheduling, reconnect continuity and stop. Windows CI runs these before packaging. The test fixture supplies the WebSocket protocol; Rust end-to-end integration and MP3/OBS verification remain pending. Browser dependency pinned to Playwright 1.56.1; full dependency audit pending. No private assets included.

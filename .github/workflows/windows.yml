@@ -18,6 +18,15 @@ jobs:
         run: cargo test --all-targets
       - name: Build Windows x64
         run: cargo build --release --target x86_64-pc-windows-msvc
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install browser test dependency
+        run: npm install --no-save --ignore-scripts playwright@1.56.1
+      - name: Install Chromium
+        run: npx playwright install chromium
+      - name: Browser playback regression
+        run: node --test tests/player.test.cjs
       - name: Package preview
         shell: pwsh
         run: |
