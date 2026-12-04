@@ -27,3 +27,6 @@ Verified CI 47170879123 passed tests, Windows release build and artifact upload.
 
 ## Category directory configuration
 Verified CI 47191216744 for ef9bff1: tests, release build, packaging and artifact 15767013489 succeeded. Optional six category directories now deserialize and resolve relative to the config directory or preserve absolute paths; old configs remain accepted and empty paths are rejected. Regression tests cover resolution and backward compatibility. Only FullGame is active; no thresholds or category switching added. No dependency changes; full dependency audit and legacy compatibility remain outstanding. New CI pending.
+
+## Player gain increment
+Added Web Audio gain scheduling with native fallback, retained media on socket disconnect, and queued terminal events for reconnect. Preview only; browser regression tests and CI verification still pending.
