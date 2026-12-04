@@ -13,6 +13,7 @@ mod delayed;
 use volumes::{Volumes,Edit as VolumeEdit};
 #[cfg(windows)] mod native_audio;
 #[cfg(windows)] mod launcher;
+#[cfg(windows)] mod brand_icon;
 use std::sync::atomic::{AtomicBool,Ordering};
 use event_store::{Store,SaveError};
 use catalog::Catalog;

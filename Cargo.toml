@@ -28,3 +28,6 @@ rfd = { version = "=0.15.3", default-features = false }
 cpal = "=0.15.3"
 
 tray-icon = "=0.19.3"
+
+[target.'cfg(windows)'.build-dependencies]
+winres = "=0.1.12"

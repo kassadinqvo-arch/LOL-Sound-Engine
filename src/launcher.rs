@@ -6,52 +6,103 @@ use tray_icon::{TrayIcon,TrayIconBuilder,Icon,menu::{Menu,MenuItem,MenuEvent}};
 #[derive(Clone,Copy)]enum TrayAction{Show,Web,Stop,Exit}
 #[derive(Clone,Copy,PartialEq)]enum Page{Overview,Paths,Source,Output,Appearance,Advanced}
 
+#[derive(Clone,Copy,PartialEq,Eq)]
+enum Preset{Soft,Solid,Glass,Minimal,Hextech}
+impl Preset{
+ fn read(v:&Value)->Self{match v.as_str(){Some("solid")=>Self::Solid,Some("glass")=>Self::Glass,Some("minimal")=>Self::Minimal,Some("hextech")=>Self::Hextech,_=>Self::Soft}}
+ fn key(self)->&'static str{match self{Self::Soft=>"soft",Self::Solid=>"solid",Self::Glass=>"glass",Self::Minimal=>"minimal",Self::Hextech=>"hextech"}}
+ fn name(self)->&'static str{match self{Self::Soft=>"柔和 Soft",Self::Solid=>"實心 Solid",Self::Glass=>"玻璃 Glass",Self::Minimal=>"極簡 Minimal",Self::Hextech=>"海克斯 Hextech"}}
+ fn description(self)->&'static str{match self{Self::Soft=>"柔和卡片、圓潤控制項",Self::Solid=>"實色、高對比",Self::Glass=>"半透明卡片與藍紫漸層",Self::Minimal=>"低裝飾、細線條",Self::Hextech=>"深藍底、金色邊線與青藍重點"}}
+}
 #[derive(Clone,Copy)]
-struct Palette { bg:egui::Color32, side:egui::Color32, card:egui::Color32, field:egui::Color32, line:egui::Color32, text:egui::Color32, muted:egui::Color32, accent:egui::Color32, selected:egui::Color32 }
+struct Palette { bg:egui::Color32, side:egui::Color32, card:egui::Color32, field:egui::Color32, line:egui::Color32, text:egui::Color32, muted:egui::Color32, accent:egui::Color32, selected:egui::Color32, radius:u8, preset:Preset, light:bool }
 fn rgb(r:u8,g:u8,b:u8)->egui::Color32{egui::Color32::from_rgb(r,g,b)}
 impl Palette {
- fn new(light:bool)->Self{if light{Self{bg:rgb(242,245,250),side:rgb(252,253,255),card:rgb(255,255,255),field:rgb(235,240,247),line:rgb(212,222,235),text:rgb(24,38,59),muted:rgb(91,109,132),accent:rgb(37,99,185),selected:rgb(218,233,252)}}else{Self{bg:rgb(13,19,30),side:rgb(19,27,41),card:rgb(25,36,53),field:rgb(16,24,37),line:rgb(48,65,86),text:rgb(233,240,249),muted:rgb(154,173,198),accent:rgb(125,184,255),selected:rgb(38,60,88)}}}
+ fn new(light:bool,preset:Preset)->Self{
+ let mut p=if light{Self{bg:rgb(242,245,250),side:rgb(252,253,255),card:rgb(255,255,255),field:rgb(235,240,247),line:rgb(212,222,235),text:rgb(24,38,59),muted:rgb(91,109,132),accent:rgb(37,99,185),selected:rgb(218,233,252),radius:14,preset,light}}else{Self{bg:rgb(13,19,30),side:rgb(19,27,41),card:rgb(25,36,53),field:rgb(16,24,37),line:rgb(48,65,86),text:rgb(233,240,249),muted:rgb(154,173,198),accent:rgb(125,184,255),selected:rgb(38,60,88),radius:14,preset,light}};
+ match preset{
+  Preset::Soft=>{p.radius=18;},
+  Preset::Solid=>{p.radius=9;p.card=if light{rgb(255,255,255)}else{rgb(30,42,59)};},
+  Preset::Glass=>{p.radius=18;p.card=if light{egui::Color32::from_rgba_unmultiplied(255,255,255,195)}else{egui::Color32::from_rgba_unmultiplied(29,46,70,186)};p.line=if light{rgb(192,210,235)}else{rgb(76,99,133)};},
+  Preset::Minimal=>{p.radius=5;p.card=p.bg;p.side=p.bg;p.field=if light{rgb(232,236,242)}else{rgb(21,29,40)};},
+  Preset::Hextech=>{p.radius=6;p.bg=rgb(9,17,27);p.side=rgb(14,25,36);p.card=rgb(17,32,45);p.field=rgb(11,24,34);p.line=rgb(112,91,53);p.text=rgb(239,231,209);p.muted=rgb(164,177,184);p.accent=rgb(76,210,225);p.selected=rgb(25,58,68);p.light=false;}
+ }
+ p
+ }
  fn style(self,ctx:&egui::Context,light:bool){
-  let mut s=(*ctx.style()).clone();s.visuals=if light{egui::Visuals::light()}else{egui::Visuals::dark()};
+  let mut s=(*ctx.style()).clone();s.visuals=if light&&self.preset!=Preset::Hextech{egui::Visuals::light()}else{egui::Visuals::dark()};
   s.visuals.panel_fill=self.bg;s.visuals.window_fill=self.card;s.visuals.extreme_bg_color=self.field;s.visuals.faint_bg_color=self.selected;s.visuals.override_text_color=Some(self.text);s.visuals.selection.bg_fill=self.selected;s.visuals.selection.stroke=egui::Stroke::new(1.,self.accent);s.visuals.hyperlink_color=self.accent;
   for v in [&mut s.visuals.widgets.inactive,&mut s.visuals.widgets.hovered,&mut s.visuals.widgets.active,&mut s.visuals.widgets.open]{
-   v.bg_fill=self.field;v.weak_bg_fill=self.field;v.bg_stroke=egui::Stroke::new(1.,self.line);v.fg_stroke=egui::Stroke::new(1.,self.text);v.corner_radius=egui::CornerRadius::same(9);v.expansion=0.;
+   v.bg_fill=self.field;v.weak_bg_fill=self.field;v.bg_stroke=egui::Stroke::new(1.,self.line);v.fg_stroke=egui::Stroke::new(1.,self.text);v.corner_radius=egui::CornerRadius::same(self.radius.min(13));v.expansion=0.;
   }
   s.visuals.widgets.hovered.weak_bg_fill=self.selected;s.visuals.widgets.hovered.bg_fill=self.selected;s.visuals.widgets.hovered.bg_stroke=egui::Stroke::new(1.,self.accent);
   s.visuals.widgets.active.bg_fill=self.selected;s.visuals.widgets.active.weak_bg_fill=self.selected;
   s.visuals.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,self.line);
-  s.spacing.item_spacing=egui::vec2(12.,12.);s.spacing.button_padding=egui::vec2(13.,9.);s.spacing.interact_size=egui::vec2(42.,36.);s.spacing.slider_width=220.;s.spacing.text_edit_width=350.;s.spacing.indent=20.;
+  s.spacing.item_spacing=egui::vec2(12.,12.);s.spacing.button_padding=egui::vec2(16.,10.);s.spacing.interact_size=egui::vec2(42.,36.);s.spacing.slider_width=220.;s.spacing.text_edit_width=350.;s.spacing.indent=20.;
   s.text_styles.insert(egui::TextStyle::Body,egui::FontId::proportional(15.));s.text_styles.insert(egui::TextStyle::Button,egui::FontId::proportional(14.));s.text_styles.insert(egui::TextStyle::Small,egui::FontId::proportional(12.));s.text_styles.insert(egui::TextStyle::Heading,egui::FontId::proportional(25.));
   ctx.set_style(s);
  }
- fn surface(self,fill:egui::Color32,pad:i8)->egui::Frame{egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.,self.line)).corner_radius(egui::CornerRadius::same(14)).inner_margin(egui::Margin::same(pad))}
+ fn surface(self,fill:egui::Color32,pad:i8)->egui::Frame{egui::Frame::new().fill(fill).stroke(egui::Stroke::new(1.,self.line)).corner_radius(egui::CornerRadius::same(self.radius)).inner_margin(egui::Margin::same(pad))}
 }
 fn muted(ui:&mut egui::Ui,p:Palette,text:impl Into<String>){ui.label(egui::RichText::new(text.into()).size(13.).color(p.muted));}
 fn heading(ui:&mut egui::Ui,p:Palette,title:&str,description:&str){ui.label(egui::RichText::new(title).size(28.).strong().color(p.text));muted(ui,p,description);ui.add_space(7.);}
 fn section(ui:&mut egui::Ui,p:Palette,title:&str,description:&str,body:impl FnOnce(&mut egui::Ui)){
  p.surface(p.card,18).show(ui,|ui|{ui.set_min_width(ui.available_width());ui.label(egui::RichText::new(title).size(17.).strong());if !description.is_empty(){muted(ui,p,description);}ui.add_space(4.);body(ui);});ui.add_space(3.);
 }
-fn primary(ui:&mut egui::Ui,p:Palette,label:&str,enabled:bool)->egui::Response{
- ui.add_enabled(enabled,egui::Button::new(egui::RichText::new(label).strong().color(rgb(9,27,48))).fill(p.accent).stroke(egui::Stroke::NONE).min_size(egui::vec2(130.,38.)))
+#[derive(Clone,Copy)]enum ActionStyle{Primary,Secondary,Ghost,Danger}
+fn action(ui:&mut egui::Ui,p:Palette,label:&str,enabled:bool,kind:ActionStyle)->egui::Response{
+ ui.scope(|ui|{
+  let (base,hover,pressed,ink,border)=match kind{
+   ActionStyle::Primary=>{let ink=if p.light{rgb(255,255,255)}else{rgb(9,27,48)};let hover=if p.light{rgb(29,80,160)}else{rgb(164,207,255)};(p.accent,hover,p.accent.gamma_multiply(0.82),ink,egui::Color32::TRANSPARENT)},
+   ActionStyle::Secondary=>(p.field,p.selected,p.selected,p.text,p.line),
+   ActionStyle::Ghost=>(egui::Color32::TRANSPARENT,p.selected,p.field,p.text,egui::Color32::TRANSPARENT),
+   ActionStyle::Danger=>(if p.light{rgb(255,232,235)}else{rgb(60,30,41)},if p.light{rgb(255,213,219)}else{rgb(89,39,53)},if p.light{rgb(245,199,207)}else{rgb(71,28,41)},if p.light{rgb(150,29,45)}else{rgb(255,169,182)},if p.light{rgb(230,170,179)}else{rgb(121,59,76)})
+  };
+  let s=ui.style_mut();
+  for (v,color) in [(&mut s.visuals.widgets.inactive,base),(&mut s.visuals.widgets.hovered,hover),(&mut s.visuals.widgets.active,pressed)]{
+   v.bg_fill=color;v.weak_bg_fill=color;v.fg_stroke=egui::Stroke::new(1.,ink);v.bg_stroke=egui::Stroke::new(1.,border);v.corner_radius=egui::CornerRadius::same(p.radius.min(13));
+  }
+  s.visuals.widgets.hovered.bg_stroke=egui::Stroke::new(1.,p.accent);s.visuals.widgets.active.bg_stroke=egui::Stroke::new(1.5,p.accent);
+  ui.add_enabled(enabled,egui::Button::new(egui::RichText::new(label).strong().color(ink)).min_size(egui::vec2(110.,40.)))
+ }).inner
+}
+fn primary(ui:&mut egui::Ui,p:Palette,label:&str,enabled:bool)->egui::Response{action(ui,p,label,enabled,ActionStyle::Primary)}
+fn backdrop(ui:&egui::Ui,p:Palette){
+ if p.preset!=Preset::Glass{return;}
+ let r=ui.max_rect();let mut mesh=egui::Mesh::default();
+ let colors=if p.light{[rgb(222,236,255),rgb(241,231,255),rgb(236,245,251),rgb(211,233,246)]}else{[rgb(15,31,54),rgb(36,31,68),rgb(13,22,40),rgb(20,45,59)]};
+ for (pos,color) in [r.left_top(),r.right_top(),r.right_bottom(),r.left_bottom()].into_iter().zip(colors){mesh.colored_vertex(pos,color);}
+ mesh.add_triangle(0,1,2);mesh.add_triangle(0,2,3);ui.painter().add(egui::Shape::mesh(mesh));
 }
 fn toggle(ui:&mut egui::Ui,p:Palette,value:&mut bool,label:&str)->egui::Response{
  ui.horizontal(|ui|{
   let (rect,mut response)=ui.allocate_exact_size(egui::vec2(44.,25.),egui::Sense::click());
-  if response.clicked(){*value=!*value;response.mark_changed();}
+  if response.clicked(){response.request_focus();}
+  if response.clicked()||(response.has_focus()&&ui.input(|i|i.key_pressed(egui::Key::Space)||i.key_pressed(egui::Key::Enter))){*value=!*value;response.mark_changed();}
   let t=ui.ctx().animate_bool(response.id,*value);
   let fill=if *value{p.accent}else{p.field};
   ui.painter().rect_filled(rect,egui::CornerRadius::same(13),fill);
-  ui.painter().rect_stroke(rect,egui::CornerRadius::same(13),egui::Stroke::new(1.,p.line),egui::StrokeKind::Inside);
+  ui.painter().rect_stroke(rect,egui::CornerRadius::same(13),egui::Stroke::new(if response.has_focus(){2.}else{1.},if response.has_focus(){p.accent}else{p.line}),egui::StrokeKind::Inside);
   let x=egui::lerp((rect.left()+12.)..=(rect.right()-12.),t);
   ui.painter().circle_filled(egui::pos2(x,rect.center().y),8.5,if *value{rgb(244,250,255)}else{p.muted});
   ui.label(label);response
  }).inner
 }
 fn brand(ui:&mut egui::Ui,p:Palette){
- ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(39.,39.),egui::Sense::hover());ui.painter().rect_filled(r,egui::CornerRadius::same(11),p.selected);for (i,h) in [9.,20.,29.,17.,10.].iter().enumerate(){let x=r.left()+8.+i as f32*5.7;ui.painter().line_segment([egui::pos2(x,r.center().y-h/2.),egui::pos2(x,r.center().y+h/2.)],egui::Stroke::new(2.8,p.accent));}ui.vertical(|ui|{ui.label(egui::RichText::new("LOL Sound Engine").strong().size(17.));muted(ui,p,"音效管理中心");});});
+ ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(39.,39.),egui::Sense::hover());let bg=crate::brand_icon::BACK;let fg=crate::brand_icon::WAVE;ui.painter().rect_filled(r,egui::CornerRadius::same(11),rgb(bg[0],bg[1],bg[2]));for (i,h) in [9.,20.,29.,17.,10.].iter().enumerate(){let x=r.left()+8.6+i as f32*5.7;ui.painter().line_segment([egui::pos2(x,r.center().y-h/2.+1.5),egui::pos2(x,r.center().y+h/2.-1.5)],egui::Stroke::new(3.,rgb(fg[0],fg[1],fg[2])));for y in [r.center().y-h/2.+1.5,r.center().y+h/2.-1.5]{ui.painter().circle_filled(egui::pos2(x,y),1.5,rgb(fg[0],fg[1],fg[2]));}}ui.vertical(|ui|{ui.label(egui::RichText::new("LOL Sound Engine").strong().size(17.));muted(ui,p,"音效管理中心");});});
 }
-
-
+fn style_preview(ui:&mut egui::Ui,light:bool,selected:Preset)->Option<Preset>{
+ let mut change=None;
+ for preset in [Preset::Soft,Preset::Solid,Preset::Glass,Preset::Minimal,Preset::Hextech]{
+  let p=Palette::new(light,preset);
+  p.surface(p.card,12).show(ui,|ui|{ui.horizontal_wrapped(|ui|{
+   for color in [p.bg,p.card,p.accent,p.line]{let (r,_)=ui.allocate_exact_size(egui::vec2(22.,22.),egui::Sense::hover());ui.painter().rect_filled(r,egui::CornerRadius::same(5),color);ui.painter().rect_stroke(r,egui::CornerRadius::same(5),egui::Stroke::new(1.,p.line),egui::StrokeKind::Inside);}
+   if ui.selectable_label(selected==preset,preset.name()).clicked(){change=Some(preset);}
+   ui.label(egui::RichText::new(preset.description()).size(12.));
+  });});
+ }
+ change
+}
 pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let root=std::env::current_exe()?.parent().ok_or("missing executable directory")?.to_path_buf();
  let path=root.join("Settings.jsonc");
@@ -66,22 +117,22 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let client=reqwest::blocking::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_millis(700)).build()?;
  let (tx,rx)=mpsc::channel();
  let light=cfg["launcher"]["theme"].as_str()==Some("light");
- let mut app=Launcher{root,path,cfg,light,master:None,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
- eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
+ let preset=Preset::read(&cfg["launcher"]["style"]);
+ let mut app=Launcher{root,path,cfg,light,preset,master:None,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
+ eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
 }
 fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>)->Result<TrayIcon,Box<dyn std::error::Error>>{
  let menu=Menu::new();let show=MenuItem::new("開啟主視窗",true,None);let web=MenuItem::new("開啟網頁管理面板",true,None);let stop=MenuItem::new("停止音效引擎",true,None);let exit=MenuItem::new("完全退出",true,None);
  menu.append(&show)?;menu.append(&web)?;menu.append(&stop)?;menu.append(&exit)?;
  let ids=[show.id().clone(),web.id().clone(),stop.id().clone(),exit.id().clone()];
- let mut rgba=vec![0u8;32*32*4];for y in 0..32{for x in 0..32{let i=(y*32+x)*4;let inside=(x as i32-15).pow(2)+(y as i32-15).pow(2)<225;if inside{rgba[i..i+4].copy_from_slice(&[25,43,72,255]);let bar=match x{6..=9=>5,12..=15=>10,18..=21=>8,24..=25=>4,_=>0};if bar>0&&(y as i32-15).abs()<=bar{rgba[i..i+4].copy_from_slice(&[147,197,253,255]);}}}}
- let icon=Icon::from_rgba(rgba,32,32)?;
+ let icon=Icon::from_rgba(crate::brand_icon::rgba(32),32,32)?;
  let tray=TrayIconBuilder::new().with_menu(Box::new(menu)).with_tooltip("LOL Sound Engine").with_icon(icon).build()?;
  MenuEvent::set_event_handler(Some(move |event:MenuEvent|{
   if let Some(i)=ids.iter().position(|id|id==&event.id){let _=tx.send([TrayAction::Show,TrayAction::Web,TrayAction::Stop,TrayAction::Exit][i]);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.request_repaint();}
  }));
  Ok(tray)
 }
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,master:Option<f64>,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,master:Option<f64>,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 fn string(v:&Value)->String{v.as_str().unwrap_or("").to_owned()}
 impl Launcher{
  fn port(&self)->u16{self.cfg["server"]["port"].as_u64().and_then(|n|u16::try_from(n).ok()).unwrap_or(18787)}
@@ -102,6 +153,7 @@ impl Launcher{
  fn open_web(&self){if self.child.is_some(){let _=Command::new("explorer.exe").arg(format!("{}/",self.origin())).spawn();}}
  fn save_ui(&mut self)->Result<(),String>{
   self.cfg["launcher"]["theme"]=json!(if self.light{"light"}else{"dark"});
+  self.cfg["launcher"]["style"]=json!(self.preset.key());
   self.cfg["launcher"]["close_to_tray"]=json!(self.close_to_tray);
   crate::background::save_state(&self.cfg,&self.path).map_err(|e|e.to_string())
  }
@@ -135,6 +187,7 @@ impl Launcher{
   self.cfg["paths"]["sound_manager_html"]=json!(self.root.join("web").join("Sound_Manager.html"));
   if self.cfg["source"].is_null(){self.cfg["source"]=json!({"mode":"official","manager_file":null,"fallback_official":true,"riot_certificate":null});}
   self.cfg["launcher"]["theme"]=json!(if self.light{"light"}else{"dark"});
+  self.cfg["launcher"]["style"]=json!(self.preset.key());
   self.cfg["launcher"]["close_to_tray"]=json!(self.close_to_tray);
   crate::background::save_state(&self.cfg,&self.path)?;
   // The persisted output state is authoritative; explicitly apply the user's launcher settings.
@@ -155,7 +208,7 @@ impl eframe::App for Launcher{
   if ctx.input(|i|i.viewport().close_requested())&&!self.exit_requested&&self.close_to_tray&&self.tray.is_some(){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));return;}
   if self.child.as_mut().is_some_and(|c|c.try_wait().ok().flatten().is_some()){self.child=None;self.master=None;self.status="引擎已停止或啟動失敗。".into();}
   ctx.request_repaint_after(Duration::from_millis(500));
-  let p=Palette::new(self.light);
+  let p=Palette::new(self.light,self.preset);
   egui::SidePanel::left("navigation").exact_width(224.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
    for (page,tag,name) in [(Page::Overview,"01","總覽"),(Page::Paths,"02","音效資源"),(Page::Source,"03","事件來源"),(Page::Output,"04","音訊輸出"),(Page::Appearance,"05","外觀設定"),(Page::Advanced,"06","進階設定")]{
@@ -168,11 +221,12 @@ impl eframe::App for Launcher{
   egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(22,12))).show(ctx,|ui|{
    ui.horizontal_wrapped(|ui|{
     if primary(ui,p,"啟動引擎",self.child.is_none()).clicked(){self.status=match self.start(){Ok(())=>"引擎程序已啟動，請檢查連線。".into(),Err(e)=>e.to_string()};}
-    if ui.add_enabled(self.child.is_some(),egui::Button::new("停止引擎")).clicked(){self.stop();self.status="引擎已停止".into();}
-    if ui.add_enabled(self.child.is_some(),egui::Button::new("開啟網頁管理面板")).clicked(){self.open_web();}
+    if action(ui,p,"停止引擎",self.child.is_some(),ActionStyle::Danger).clicked(){self.stop();self.status="引擎已停止".into();}
+    if action(ui,p,"開啟網頁管理面板",self.child.is_some(),ActionStyle::Secondary).clicked(){self.open_web();}
    });muted(ui,p,&self.status);
   });
   egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(25))).show(ctx,|ui|{
+   backdrop(ui,p);
    egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
     let running=self.child.is_some();
     match self.page{
@@ -192,7 +246,7 @@ impl eframe::App for Launcher{
        if ui.add_enabled(running,egui::Button::new("讀取目前音量")).clicked(){match self.api("/api/volumes",None){Ok(v)=>self.master=v["master"].as_f64(),Err(e)=>self.status=e}}
        if let Some(mut volume)=self.master{let res=ui.add_enabled(running,egui::Slider::new(&mut volume,0.0..=100.0).step_by(1.).suffix("%"));if res.changed(){self.master=Some(volume);}if ui.add_enabled(running,egui::Button::new("套用音量")).clicked(){self.status=match self.api("/api/volumes",Some(&json!({"scope":"master","volume":volume}))){Ok(_)=>"音量已套用並保存".into(),Err(e)=>e};}}
       });
-      section(ui,p,"OBS 播放網址","本機限定，無需 OBS WebSocket 密碼。",|ui|{let url=format!("{}/player",self.origin());ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(&url).monospace().color(p.accent));if ui.button("複製網址").clicked(){ctx.copy_text(url);self.status="已複製 OBS 網址".into();}});});
+      section(ui,p,"OBS 播放網址","本機限定，無需 OBS WebSocket 密碼。",|ui|{let url=format!("{}/player",self.origin());ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(&url).monospace().color(p.accent));if action(ui,p,"複製網址",true,ActionStyle::Ghost).clicked(){ctx.copy_text(url);self.status="已複製 OBS 網址".into();}});});
      },
      Page::Paths=>{
       heading(ui,p,"音效資源","選擇總目錄，讓引擎管理事件與背景音樂資料夾。");
@@ -230,17 +284,19 @@ impl eframe::App for Launcher{
       heading(ui,p,"外觀設定","選擇適合自己的介面風格。");
       section(ui,p,"主題","EXE 主題會保存於本機 Settings.jsonc。",|ui|{
        let before=self.light;ui.horizontal(|ui|{ui.selectable_value(&mut self.light,false,"深色主題");ui.selectable_value(&mut self.light,true,"淺色主題");});
-       if before!=self.light{Palette::new(self.light).style(ctx,self.light);}
+       if before!=self.light{Palette::new(self.light,self.preset).style(ctx,self.light);}
+       if let Some(next)=style_preview(ui,self.light,self.preset){self.preset=next;Palette::new(self.light,self.preset).style(ctx,self.light);}
+       if self.preset==Preset::Hextech{muted(ui,p,"海克斯使用固定深色配色；其他風格可切換深淺。");}
        if primary(ui,p,"保存外觀",true).clicked(){if running{self.sync_live();}self.status=match self.save_ui(){Ok(())=>"外觀已保存".into(),Err(e)=>e};}
       });
-      section(ui,p,"背景","自訂圖片、影片與透明度仍在後續開發範圍。",|ui|{muted(ui,p,"此版本先統一主題、卡片與控制項，不顯示尚未實作的設定控制。");});
+      section(ui,p,"背景","Glass 使用應用程式內半透明卡片與漸層背景。自訂圖片、影片仍待開發。",|ui|{muted(ui,p,"原生 Glass 不是 Windows Acrylic 桌面模糊；不影響音效引擎。");});
      },
      Page::Advanced=>{
       heading(ui,p,"進階設定","管理本機服務、視窗行為及設定保存。");
       section(ui,p,"本機服務","預覽版保留 18787，避免干擾原本的 8787。",|ui|{
        ui.add_enabled_ui(!running,|ui|{let mut port=self.port();ui.horizontal(|ui|{ui.label("本機 Port");ui.add(egui::DragValue::new(&mut port).range(1024..=65535));});self.cfg["server"]["port"]=json!(port);});if running{muted(ui,p,"修改 Port 前請停止引擎。");}
       });
-      section(ui,p,"視窗行為","引擎可在系統匣背景運行。",|ui|{if self.tray.is_some(){toggle(ui,p,&mut self.close_to_tray,"關閉視窗時縮至系統匣");if ui.button("縮至系統匣").clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}else{muted(ui,p,"系統匣不可用，關閉視窗會停止引擎。");}if primary(ui,p,"保存介面與設定",true).clicked(){if running{self.sync_live();}self.status=match self.save_ui(){Ok(())=>"已保存".into(),Err(e)=>e};}if ui.button("完全退出").clicked(){self.exit_requested=true;self.stop();ctx.send_viewport_cmd(egui::ViewportCommand::Close);}});
+      section(ui,p,"視窗行為","引擎可在系統匣背景運行。",|ui|{if self.tray.is_some(){toggle(ui,p,&mut self.close_to_tray,"關閉視窗時縮至系統匣");if ui.button("縮至系統匣").clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}else{muted(ui,p,"系統匣不可用，關閉視窗會停止引擎。");}if primary(ui,p,"保存介面與設定",true).clicked(){if running{self.sync_live();}self.status=match self.save_ui(){Ok(())=>"已保存".into(),Err(e)=>e};}if action(ui,p,"完全退出",true,ActionStyle::Danger).clicked(){self.exit_requested=true;self.stop();ctx.send_viewport_cmd(egui::ViewportCommand::Close);}});
      }
     }
    });

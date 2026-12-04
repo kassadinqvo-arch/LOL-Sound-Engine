@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LOL Sound Engine</title>
+<html lang="zh-Hant"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>LOL Sound Engine</title><link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 40 40%27%3E%3Crect x=%271%27 y=%271%27 width=%2738%27 height=%2738%27 rx=%2711%27 fill=%27%23263c58%27/%3E%3Cpath d=%27M8.6 17v6M14.3 11.5v17M20 7v26M25.7 13v14M31.4 16.5v7%27 stroke=%27%237db8ff%27 stroke-width=%273%27 stroke-linecap=%27round%27/%3E%3C/svg%3E">
 <style>
 :root{color-scheme:dark;--bg:#10151f;--card:#1b2433;--line:#344156;--accent:#93c5fd}*{box-sizing:border-box}body{margin:0;font:15px system-ui,sans-serif;background:var(--bg);color:#e8edf3}header{padding:20px 24px;border-bottom:1px solid var(--line);display:flex;align-items:center;gap:16px}h1{font-size:22px;margin:0}small,.muted{color:#a6b1c3}nav{padding:14px;display:flex;flex-direction:column;gap:6px;position:sticky;top:0;align-self:start}button,input,select,textarea{font:inherit}button{cursor:pointer;background:#263650;border:1px solid #425675;color:#e8edf3;border-radius:8px;padding:9px 12px}button:hover,button.active{background:#36537b}button:disabled{opacity:.45;cursor:not-allowed}input,select,textarea{border:1px solid var(--line);background:#111925;color:inherit;border-radius:8px;padding:9px}input[type=checkbox]{accent-color:#93c5fd}main{padding:20px;min-width:0}.layout{display:grid;grid-template-columns:180px minmax(0,1fr);max-width:1400px;margin:auto}.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,290px),1fr));gap:14px}article,.panel{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:16px;margin:0 0 12px}article h3{margin:0 0 6px}article p{overflow-wrap:anywhere}details{margin:12px 0}details div{padding:5px;overflow-wrap:anywhere}.row{display:flex;gap:10px;align-items:center;flex-wrap:wrap}.grow{flex:1}textarea{width:100%;font:13px monospace;min-height:360px}pre{white-space:pre-wrap;overflow-wrap:anywhere}section[hidden]{display:none}a{color:var(--accent)}[data-tip]{position:relative}[data-tip]:hover::after,[data-tip]:focus-visible::after{content:attr(data-tip);position:absolute;z-index:20;top:100%;left:0;min-width:180px;max-width:260px;background:#090d15;border:1px solid var(--line);color:white;padding:10px;border-radius:8px;pointer-events:none;animation:hint .18s .65s both}@keyframes hint{from{opacity:0;transform:translateY(-3px)}to{opacity:1;transform:translateY(0)}}@media(prefers-reduced-motion:reduce){[data-tip]:hover::after,[data-tip]:focus-visible::after{animation:none}}@media(max-width:650px){.layout{grid-template-columns:1fr}nav{position:static;flex-direction:row;overflow:auto}main{padding:12px}}
 .volumeRow{display:grid;grid-template-columns:1fr auto;gap:5px;margin:12px 0}.volumeRow input{grid-column:1/-1;width:100%;accent-color:var(--accent)}.volumeRow span{font-variant-numeric:tabular-nums}
@@ -46,8 +46,33 @@ section:not([hidden]){animation:page-in .18s ease-out both}@keyframes page-in{fr
 @media(max-width:850px){.layout{grid-template-columns:175px minmax(0,1fr)}main{padding:24px 18px}.overview-grid{grid-template-columns:1fr}}
 @media(max-width:650px){header{padding:12px 14px;flex-wrap:wrap}#connection{margin-left:0}.layout{grid-template-columns:1fr}nav{top:0;min-height:0;position:static;border-right:0;border-bottom:1px solid var(--line);flex-direction:row;overflow-x:auto;padding:9px}nav:before{display:none}nav button{width:auto;white-space:nowrap}main{padding:20px 14px}.panel,article{padding:16px}h2{font-size:24px}}
 @media(prefers-reduced-motion:reduce){section:not([hidden]),button,article,input{animation:none;transition:none}}
+
+:root{--radius:18px;--button-radius:12px;--card-stroke:var(--line);--primary-ink:#092030}
+:root[data-theme=light]{--primary-ink:white}
+:root[data-style=solid]{--radius:9px;--button-radius:8px;--shadow:none}
+:root[data-style=solid][data-theme=dark]{--card:#1e2a3b}
+:root[data-style=minimal]{--radius:5px;--button-radius:6px;--card:var(--bg);--side:var(--bg);--shadow:none}
+:root[data-style=glass]{--card:#1d2e46ba;--side:#131b29e8;--line:#4c6385;--shadow:0 12px 36px #0003}
+:root[data-style=glass][data-theme=light]{--card:#ffffffc3;--side:#fcfdffe8;--line:#c0d2eb;--shadow:0 12px 36px #22395e10}
+:root[data-style=glass] body{background:linear-gradient(125deg,#0f1f36,#241f44 60%,#142d3b);background-attachment:fixed}
+:root[data-style=glass][data-theme=light] body{background:linear-gradient(125deg,#deecff,#f1e7ff 60%,#d3e9f6);background-attachment:fixed}
+:root[data-style=glass] .panel,:root[data-style=glass] article{backdrop-filter:blur(16px);-webkit-backdrop-filter:blur(16px)}
+:root[data-style=glass] .hero{background:var(--card)}
+:root[data-style=hextech]{color-scheme:dark;--bg:#09111b;--side:#0e1924;--card:#11202d;--field:#0b1822;--line:#705b35;--fg:#efe7d1;--muted:#a4b1b8;--accent:#4cd2e1;--selected:#193a44;--radius:6px;--button-radius:5px;--primary-ink:#092030;--shadow:none}
+.panel,article{border-radius:var(--radius)}button,input:not([type=range]):not([type=checkbox]),select,textarea{border-radius:var(--button-radius)}
+button{min-height:40px;padding:10px 16px}
+#saveSource,#saveOutput,#saveDocument,#createFolders,article>button{color:var(--primary-ink)}
+:root[data-style=hextech][data-theme=light] #saveSource,:root[data-style=hextech][data-theme=light] #saveOutput,:root[data-style=hextech][data-theme=light] #saveDocument,:root[data-style=hextech][data-theme=light] #createFolders,:root[data-style=hextech][data-theme=light] article>button{color:var(--primary-ink)}
+#mainStop,#exceptionStop{background:#3c1e29;color:#ffa9b6;border-color:#793b4c}
+#mainStop:hover,#exceptionStop:hover{background:#592735}
+:root[data-theme=light]:not([data-style=hextech]) #mainStop,:root[data-theme=light]:not([data-style=hextech]) #exceptionStop{background:#ffe8eb;color:#961d2d;border-color:#e6aab3}
+#copyUrl,#themeToggle{background:transparent}
+#copyUrl:hover,#themeToggle:hover{background:var(--selected)}
+.brandMark{background:#263c58;color:#7db8ff}
+.styleControl{display:flex;align-items:center;gap:8px;font-size:13px}.styleControl select{max-width:160px}
+@media(max-width:650px){.styleControl{font-size:12px}.styleControl select{max-width:130px}}
 </style>
-<header><div class="brandMark" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M4 10v8M9 5v18M14 2v24M19 7v14M24 10v8"/></svg></div><div><h1>LOL Sound Engine</h1><small>音效管理中心 · Preview</small></div><span id="connection" class="muted">連線中</span><button id="themeToggle" aria-label="切換主題">淺色主題</button></header>
+<header><div class="brandMark" aria-hidden="true"><svg width="28" height="28" viewBox="0 0 28 28" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round"><path d="M4 10v8M9 5v18M14 2v24M19 7v14M24 10v8"/></svg></div><div><h1>LOL Sound Engine</h1><small>音效管理中心 · Preview</small></div><span id="connection" class="muted">連線中</span><label class="styleControl">風格 <select id="stylePreset"><option value="soft">柔和 Soft</option><option value="solid">實心 Solid</option><option value="glass">玻璃 Glass</option><option value="minimal">極簡 Minimal</option><option value="hextech">海克斯 Hextech</option></select></label><button id="themeToggle" aria-label="切換主題">淺色主題</button></header>
 <div class="layout"><nav id="nav"></nav><main>
 <section id="overview"><h2>總覽</h2><p class="pageDesc">掌握目前的遊戲事件、音效播放與輸出設定。</p><div class="overview-grid">
 <div class="panel hero wide"><span class="eyebrow">NOW PLAYING</span><p id="now">目前播放：無</p><p id="source" class="muted">遊戲事件來源：等待連線</p></div>
@@ -68,6 +93,8 @@ const $=id=>document.getElementById(id);
 function theme(value){document.documentElement.dataset.theme=value;$('themeToggle').textContent=value==='light'?'深色主題':'淺色主題';try{localStorage.setItem('lse.theme',value);}catch{}}
 let initialTheme='dark';try{initialTheme=localStorage.getItem('lse.theme')==='light'?'light':'dark';}catch{}theme(initialTheme);
 $('themeToggle').onclick=()=>theme(document.documentElement.dataset.theme==='light'?'dark':'light');
+function stylePreset(value){if(!['soft','solid','glass','minimal','hextech'].includes(value))value='soft';document.documentElement.dataset.style=value;$('stylePreset').value=value;$('themeToggle').disabled=value==='hextech';try{localStorage.setItem('lse.style',value);}catch{}}
+let savedStyle='soft';try{savedStyle=localStorage.getItem('lse.style')||'soft';}catch{}stylePreset(savedStyle);$('stylePreset').onchange=()=>stylePreset($('stylePreset').value);
 const tabs=[['overview','總覽'],['main','MAIN'],['exception','EXCEPTION'],['background','BACKGROUND'],['events','事件管理'],['handoff','音效交接'],['advanced','進階設定'],['diagnostics','診斷']];
 function switchTab(name){for(const [id,label] of tabs){$(id).hidden=id!==name;document.querySelector('[data-tab="'+id+'"]').classList.toggle('active',id===name);}}
 for(const [id,label] of tabs){const b=document.createElement('button');b.dataset.tab=id;const number=document.createElement('span');number.className='nav-index';number.textContent=String(tabs.findIndex(t=>t[0]===id)+1).padStart(2,'0');const name=document.createElement('span');name.textContent=label;b.append(number,name);b.onclick=()=>switchTab(id);$('nav').append(b);}switchTab('overview');$('gotoAdvanced').onclick=()=>switchTab('advanced');
