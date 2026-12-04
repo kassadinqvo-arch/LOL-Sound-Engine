@@ -51,12 +51,18 @@ pub struct Audio{
  #[serde(default="enabled")]pub auto_scan:bool,#[serde(default)]pub recursive:bool,
  #[serde(default)]pub selection:Selection,#[serde(default="volume")]pub volume:f64
 }
-#[derive(Deserialize)]
+#[derive(Clone,Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Condition{pub field:String,pub operator:String,pub value:Value}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Trigger{pub event:String,#[serde(default)]pub conditions:Vec<Condition>}
+pub struct Trigger{pub event:String,#[serde(default)]pub conditions:Vec<Condition>,#[serde(default)]pub all:Vec<Predicate>,#[serde(default)]pub any:Vec<Predicate>,#[serde(default)]pub not:Option<Box<Predicate>>,#[serde(default)]pub max_per_game:Option<u32>}
+#[derive(Clone,Deserialize)]
+#[serde(untagged)]
+pub enum Predicate{Leaf(Condition),All(All),Any(Any),Not(Not)}
+#[derive(Clone,Deserialize)]#[serde(deny_unknown_fields)]pub struct All{pub all:Vec<Predicate>}
+#[derive(Clone,Deserialize)]#[serde(deny_unknown_fields)]pub struct Any{pub any:Vec<Predicate>}
+#[derive(Clone,Deserialize)]#[serde(deny_unknown_fields)]pub struct Not{pub not:Box<Predicate>}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct LateDuck{pub enabled:bool,pub start:Seconds,pub target_percent:f64,pub fade:Seconds}
@@ -74,6 +80,11 @@ fn valid_mp3(p:&Path)->bool{p.extension().and_then(|x|x.to_str()).is_some_and(|x
 fn inside(root:&Path,path:&Path)->Option<PathBuf>{
  if !lexical(path){return None;}let full=root.join(path);let full=full.canonicalize().ok()?;full.starts_with(root).then_some(full)
 }
+fn valid_condition(c:&Condition)->bool{!c.field.trim().is_empty()&&c.field.len()<=256&&matches!(c.operator.as_str(),"equals"|"=="|"not_equals"|"!="|"greater_than"|">"|"greater_or_equal"|">="|"less_than"|"<"|"less_or_equal"|"<="|"contains")}
+fn valid_predicate(p:&Predicate,depth:usize,count:&mut usize)->bool{
+ *count+=1;if depth>12||*count>256{return false;}
+ match p{Predicate::Leaf(c)=>valid_condition(c),Predicate::All(g)=>!g.all.is_empty()&&g.all.iter().all(|p|valid_predicate(p,depth+1,count)),Predicate::Any(g)=>!g.any.is_empty()&&g.any.iter().all(|p|valid_predicate(p,depth+1,count)),Predicate::Not(g)=>valid_predicate(&g.not,depth+1,count)}
+}
 impl Catalog{
  pub fn parse(text:&str)->Result<Self,String>{
   let v:Self=serde_json::from_value(parse_jsonc(text)?).map_err(|e|e.to_string())?;
@@ -83,7 +94,7 @@ impl Catalog{
    if d.display_name.trim().is_empty()||!(1..=7).contains(&d.priority)||!(0.0..=100.0).contains(&d.audio.volume){return Err(format!("Invalid name, priority or volume: {id}"));}
    if matches!(d.audio.mode,Mode::Folder|Mode::Mixed)&&!d.audio.folder_path.as_deref().is_some_and(lexical){return Err(format!("Missing/invalid folder: {id}"));}
    if d.audio.file_paths.iter().any(|p|!lexical(p)||!valid_mp3(p)){return Err(format!("Invalid MP3 path: {id}"));}
-   if let Some(t)=&d.trigger{if t.event.trim().is_empty()||t.conditions.iter().any(|c|c.field.trim().is_empty()||!matches!(c.operator.as_str(),"equals"|"not_equals"|"greater_than"|"greater_or_equal"|"less_than"|"less_or_equal"|"contains")){return Err(format!("Invalid trigger: {id}"));}}
+   if let Some(t)=&d.trigger{let mut count=t.conditions.len();if t.event.trim().is_empty()||count>256||t.conditions.iter().any(|c|!valid_condition(c))||!t.all.iter().chain(t.any.iter()).all(|p|valid_predicate(p,0,&mut count))||t.not.as_ref().is_some_and(|p|!valid_predicate(p,0,&mut count))||t.max_per_game.is_some_and(|n|n==0||n>10000){return Err(format!("Invalid trigger: {id}"));}}
    if let Some(l)=&d.late_duck{if !(0.0..=100.0).contains(&l.target_percent)||l.fade.0>30000{return Err(format!("Invalid duck: {id}"));}}
   }
   Ok(v)
@@ -104,7 +115,7 @@ impl Catalog{
   Ok(created)
  }
  pub fn files(&self,id:&str,root:&Path)->Vec<PathBuf>{
-  let Some(d)=self.events.get(id).filter(|d|d.enabled) else{return vec![]};
+  let Some(d)=self.events.get(id) else{return vec![]};
   let Ok(root)=root.canonicalize() else{return vec![]};
   let mut out=Vec::new();
   if matches!(d.audio.mode,Mode::Folder|Mode::Mixed){

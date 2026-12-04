@@ -20,6 +20,9 @@
       },
       "trigger": {
         "event": "ChampionKill",
+        // conditions 為全部符合；可另加 all、any、not 巢狀群組。
+        // counts.events.<Riot事件> 為本次接入後觀察到的次數；非完整歷史統計。
+        // max_per_game 可限制同事件的成功觸發次數。
         "conditions": [
           {"field": "killer.is_self", "operator": "equals", "value": true},
           {"field": "kill.is_solo", "operator": "equals", "value": true}
