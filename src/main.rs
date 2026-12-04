@@ -3,6 +3,10 @@ mod background;
 mod events;
 mod profiles;
 mod lifecycle;
+mod catalog;
+use catalog::Catalog;
+use std::collections::HashMap;
+use background::ShuffleBag;
 use profiles::Profiles;
 use lifecycle::Journal;
 use events::{Channel, DeckView, Envelope, Mixer, Sound};
@@ -39,6 +43,8 @@ struct Paths {
     event_root: Option<PathBuf>,
     #[serde(default)]
     handoff_profiles: Option<PathBuf>,
+    #[serde(default)]
+    events_file: Option<PathBuf>,
 }
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -77,6 +83,7 @@ impl Config {
             if p.is_relative(){*p=root.join(&*p);}
         }
         if let Some(p)=&mut c.paths.handoff_profiles {if p.is_relative(){*p=root.join(&*p);}}
+        if let Some(p)=&mut c.paths.events_file {if p.as_os_str().is_empty(){return Err("empty events_file".into());}if p.is_relative(){*p=root.join(&*p);}Catalog::load(p).map_err(|e|format!("Events JSONC: {e}"))?;if c.paths.event_root.is_none(){return Err("event_root required for events_file".into());}}
         if !c.event_sounds.is_empty() && c.paths.event_root.is_none(){return Err("event_root required for event_sounds".into());}
         for (name,sound) in &c.event_sounds {
             if name.trim()!=name || name.is_empty() || name.len()>128 || !sound.volume.is_finite() || !(0.0..=1.0).contains(&sound.volume) || sound.file.as_os_str().is_empty() || !sound.file.extension().and_then(|x|x.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("mp3")) {return Err("invalid event sound".into());}
@@ -113,6 +120,8 @@ struct Runtime {
     mixer: Mixer,
     journal: Journal,
     pending_cross: Option<PendingCross>,
+    event_bags: HashMap<String,ShuffleBag>,
+    event_cursors: HashMap<String,usize>,
 }
 struct PendingCross{name:String,file:PathBuf,volume:f64,at:Instant,fade:u64,envelope:Option<Envelope>}
 struct App {
@@ -235,7 +244,23 @@ async fn audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Re
     }
 }
 async fn event_catalog(State(app):State<Arc<App>>)->Json<Value>{
-    Json(json!({"names":app.config.event_sounds.keys().collect::<Vec<_>>() }))
+ let mut names:Vec<String>=app.config.event_sounds.keys().cloned().collect();let mut events=Vec::new();let mut error=None;
+ if let (Some(path),Some(root))=(&app.config.paths.events_file,&app.config.paths.event_root){
+  match Catalog::load(path){Ok(c)=>{for (id,d) in &c.events{
+   let count=c.files(id,root).len();if d.enabled&&count>0{names.push(id.clone());}
+   events.push(json!({"id":id,"display_name":d.display_name,"enabled":d.enabled,"channel":d.channel,"folder":d.audio.folder_path,"count":count,"auto_scan":d.audio.auto_scan}));
+  }},Err(e)=>error=Some(e)}
+ }
+ names.sort();names.dedup();Json(json!({"names":names,"events":events,"error":error}))
+}
+async fn create_event_folders(State(app):State<Arc<App>>,headers:HeaderMap)->Response{
+ let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+ if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
+ let (Some(path),Some(root))=(&app.config.paths.events_file,&app.config.paths.event_root)else{return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"error":"Configure events_file and event_root first"}))).into_response()};
+ match Catalog::load(path).and_then(|c|c.create_folders(root)){
+  Ok(ids)=>Json(json!({"ok":true,"events":ids})).into_response(),
+  Err(e)=>(StatusCode::BAD_REQUEST,Json(json!({"ok":false,"error":e}))).into_response()
+ }
 }
 #[derive(Deserialize)]
 #[serde(tag="action",rename_all="snake_case",deny_unknown_fields)]
@@ -260,8 +285,20 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
         }
     };
     {
-            let Some(sound)=app.config.event_sounds.get(&name) else{return (StatusCode::NOT_FOUND,Json(json!({"ok":false,"reason":"UNKNOWN_SOUND"}))).into_response()};
             let Some(root)=app.config.paths.event_root.as_ref() else{return StatusCode::NOT_FOUND.into_response()};
+            let mut selected=None;
+            if let Some(path)=&app.config.paths.events_file{
+                let c=match Catalog::load(path){Ok(c)=>c,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"reason":e}))).into_response()};
+                if let Some(d)=c.events.get(&name){
+                    if !d.enabled||d.channel!=channel{return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"reason":"EVENT_DISABLED_OR_WRONG_CHANNEL"}))).into_response();}
+                    let files=c.files(&name,root);
+                    let mut rt=app.runtime.lock().await;
+                    let Runtime{event_bags,event_cursors,..}=&mut *rt;
+                    selected=c.sound(&name,&files,event_bags,event_cursors);
+                    if selected.is_none(){return (StatusCode::NOT_FOUND,Json(json!({"ok":false,"reason":"EMPTY_SOUND_POOL"}))).into_response();}
+                }
+            }
+            let Some(sound)=selected.or_else(||app.config.event_sounds.get(&name).cloned()) else{return (StatusCode::NOT_FOUND,Json(json!({"ok":false,"reason":"UNKNOWN_SOUND"}))).into_response()};
             let Ok(root)=tokio::fs::canonicalize(root).await else{return StatusCode::NOT_FOUND.into_response()};
             let Ok(file)=tokio::fs::canonicalize(root.join(&sound.file)).await else{return StatusCode::NOT_FOUND.into_response()};
             if !file.starts_with(&root)||!file.is_file(){return StatusCode::FORBIDDEN.into_response();}
@@ -411,11 +448,11 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
-    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None}),updates,player:Mutex::new(()),shutdown});
+    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,event_bags:HashMap::new(),event_cursors:HashMap::new()}),updates,player:Mutex::new(()),shutdown});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).with_graceful_shutdown(async move{while !*shutdown_rx.borrow(){if shutdown_rx.changed().await.is_err(){break;}}}).await?;
     Ok(())
 }

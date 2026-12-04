@@ -1,0 +1,37 @@
+{
+  // 事件定義範例；複製成 Events.local.jsonc 後可自行修改。
+  // 支援 // 單行註解及 /* 多行註解 */；不支援尾逗號。
+  // 時間一律用秒數字串：0.01s = 10ms，0.1s = 100ms，2s = 2000ms。
+  "events": {
+    "SOLO_KILL": {
+      "display_name": "單殺",
+      // 此範例尚未接上獨立遊戲規則引擎，暫供手動試播。
+      "enabled": true,
+      "channel": "main", // main 或 exception
+      "priority": 5, // 1～7；示例值，不代表舊版實際優先級
+      "audio": {
+        "mode": "folder", // folder / files / mixed
+        "folder_path": "擊殺/單殺", // 相對音效總目錄；也可用總目錄內絕對路徑
+        "file_paths": [],
+        "auto_scan": true, // 目前每次查詢/試播重新掃描
+        "recursive": false,
+        "selection": "shuffle_bag", // shuffle_bag / random / sequential / fixed
+        "volume": 100 // 0～100%
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": [
+          {"field": "killer.is_self", "operator": "equals", "value": true},
+          {"field": "kill.is_solo", "operator": "equals", "value": true}
+        ]
+      },
+      "cooldown": "0s",
+      "late_duck": {
+        "enabled": true,
+        "start": "19s",
+        "target_percent": 30,
+        "fade": "2s"
+      }
+    }
+  }
+}

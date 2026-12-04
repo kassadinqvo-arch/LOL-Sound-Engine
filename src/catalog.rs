@@ -1,0 +1,146 @@
+//! Local, comment-friendly event definitions. Trigger execution is a separate stage.
+use crate::{background::ShuffleBag,events::{Channel,Sound}};
+use serde::{Deserialize,Serialize};
+use serde_json::Value;
+use std::{collections::{BTreeMap,HashMap},path::{Path,PathBuf,Component},fs};
+
+pub fn parse_jsonc(text:&str)->Result<Value,String>{
+ let bytes=text.trim_start_matches('\u{feff}').as_bytes();
+ let mut out=bytes.to_vec();let(mut i,mut quoted,mut escaped)=(0,false,false);
+ while i<bytes.len(){
+  let b=bytes[i];
+  if quoted{if escaped{escaped=false;}else if b==b'\\'{escaped=true;}else if b==b'"'{quoted=false;}i+=1;continue;}
+  if b==b'"'{quoted=true;i+=1;continue;}
+  if b==b'/'&&bytes.get(i+1)==Some(&b'/'){
+   while i<bytes.len()&&bytes[i]!=b'\n'{out[i]=b' ';i+=1;}continue;
+  }
+  if b==b'/'&&bytes.get(i+1)==Some(&b'*'){
+   out[i]=b' ';out[i+1]=b' ';i+=2;let mut closed=false;
+   while i<bytes.len(){if bytes[i]==b'*'&&bytes.get(i+1)==Some(&b'/'){out[i]=b' ';out[i+1]=b' ';i+=2;closed=true;break;}if bytes[i]!=b'\n'&&bytes[i]!=b'\r'{out[i]=b' ';}i+=1;}
+   if !closed{return Err("Unclosed block comment".into());}continue;
+  }
+  i+=1;
+ }
+ serde_json::from_slice(&out).map_err(|e|e.to_string())
+}
+#[derive(Clone,Copy,Debug,Serialize,PartialEq,Eq)]
+pub struct Seconds(pub u64);
+impl<'de> Deserialize<'de> for Seconds{
+ fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error>{
+  let s=String::deserialize(d)?;let raw=s.strip_suffix('s').ok_or_else(||serde::de::Error::custom("use seconds such as 0.1s"))?;
+  let (whole,frac)=raw.split_once('.').unwrap_or((raw,""));
+  if whole.is_empty()||!whole.bytes().all(|x|x.is_ascii_digit())||frac.len()>3||!frac.bytes().all(|x|x.is_ascii_digit())||(raw.contains('.')&&frac.is_empty()){return Err(serde::de::Error::custom("invalid seconds (maximum 3 decimals)"));}
+  let w=whole.parse::<u64>().map_err(serde::de::Error::custom)?;
+  let f=if frac.is_empty(){0}else{frac.parse::<u64>().map_err(serde::de::Error::custom)?*10u64.pow((3-frac.len()) as u32)};
+  let ms=w.checked_mul(1000).and_then(|x|x.checked_add(f)).filter(|x|*x<=86_400_000).ok_or_else(||serde::de::Error::custom("duration must be <= 86400s"))?;
+  Ok(Seconds(ms))
+ }
+}
+fn enabled()->bool{true}
+fn volume()->f64{100.0}
+#[derive(Clone,Copy,Deserialize,Debug)]
+#[serde(rename_all="snake_case")]
+pub enum Mode{Folder,Files,Mixed}
+#[derive(Clone,Copy,Deserialize,Default)]
+#[serde(rename_all="snake_case")]
+pub enum Selection{#[default] ShuffleBag,Fixed,Sequential,Random}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Audio{
+ pub mode:Mode,#[serde(default)]pub folder_path:Option<PathBuf>,#[serde(default)]pub file_paths:Vec<PathBuf>,
+ #[serde(default="enabled")]pub auto_scan:bool,#[serde(default)]pub recursive:bool,
+ #[serde(default)]pub selection:Selection,#[serde(default="volume")]pub volume:f64
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Condition{pub field:String,pub operator:String,pub value:Value}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Trigger{pub event:String,#[serde(default)]pub conditions:Vec<Condition>}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LateDuck{pub enabled:bool,pub start:Seconds,pub target_percent:f64,pub fade:Seconds}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Definition{
+ pub display_name:String,#[serde(default="enabled")]pub enabled:bool,pub channel:Channel,pub priority:u8,
+ pub audio:Audio,#[serde(default)]pub trigger:Option<Trigger>,#[serde(default)]pub cooldown:Option<Seconds>,#[serde(default)]pub late_duck:Option<LateDuck>
+}
+#[derive(Default,Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Catalog{pub events:BTreeMap<String,Definition>}
+fn lexical(p:&Path)->bool{!p.as_os_str().is_empty()&&!p.components().any(|c|matches!(c,Component::ParentDir))&&(!p.has_root()||p.is_absolute())}
+fn valid_mp3(p:&Path)->bool{p.extension().and_then(|x|x.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("mp3"))}
+fn inside(root:&Path,path:&Path)->Option<PathBuf>{
+ if !lexical(path){return None;}let full=root.join(path);let full=full.canonicalize().ok()?;full.starts_with(root).then_some(full)
+}
+impl Catalog{
+ pub fn parse(text:&str)->Result<Self,String>{
+  let v:Self=serde_json::from_value(parse_jsonc(text)?).map_err(|e|e.to_string())?;
+  if v.events.len()>512{return Err("Too many events".into());}
+  for (id,d) in &v.events{
+   if id.is_empty()||id.len()>128||!id.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_'){return Err(format!("Invalid event ID: {id}"));}
+   if d.display_name.trim().is_empty()||!(1..=7).contains(&d.priority)||!(0.0..=100.0).contains(&d.audio.volume){return Err(format!("Invalid name, priority or volume: {id}"));}
+   if matches!(d.audio.mode,Mode::Folder|Mode::Mixed)&&!d.audio.folder_path.as_deref().is_some_and(lexical){return Err(format!("Missing/invalid folder: {id}"));}
+   if d.audio.file_paths.iter().any(|p|!lexical(p)||!valid_mp3(p)){return Err(format!("Invalid MP3 path: {id}"));}
+   if let Some(t)=&d.trigger{if t.event.trim().is_empty()||t.conditions.iter().any(|c|c.field.trim().is_empty()||!matches!(c.operator.as_str(),"equals"|"not_equals"|"greater_than"|"greater_or_equal"|"less_than"|"less_or_equal"|"contains")){return Err(format!("Invalid trigger: {id}"));}}
+   if let Some(l)=&d.late_duck{if !(0.0..=100.0).contains(&l.target_percent)||l.fade.0>30000{return Err(format!("Invalid duck: {id}"));}}
+  }
+  Ok(v)
+ }
+ pub fn load(path:&Path)->Result<Self,String>{let data=fs::read_to_string(path).map_err(|e|e.to_string())?;Self::parse(&data)}
+ pub fn create_folders(&self,root:&Path)->Result<Vec<String>,String>{
+  fs::create_dir_all(root).map_err(|e|e.to_string())?;let root=root.canonicalize().map_err(|e|e.to_string())?;
+  let mut created=Vec::new();
+  for (id,d) in &self.events{
+   if !matches!(d.audio.mode,Mode::Folder|Mode::Mixed){continue;}
+   let p=d.audio.folder_path.as_ref().ok_or("missing folder")?;
+   // Absolute overrides must already exist; never create outside chosen root.
+   let relative=if p.is_absolute(){p.strip_prefix(&root).map_err(|_|format!("Outside root: {id}"))?}else{p.as_path()};
+   let mut dir=root.clone();
+   for part in relative.components(){match part{Component::Normal(n)=>{dir.push(n);if !dir.exists(){fs::create_dir(&dir).map_err(|e|e.to_string())?;}dir=dir.canonicalize().map_err(|e|e.to_string())?;if !dir.starts_with(&root)||!dir.is_dir(){return Err(format!("Unsafe folder: {id}"));}},Component::CurDir=>{},_=>return Err(format!("Unsafe folder: {id}"))}}
+   created.push(id.clone());
+  }
+  Ok(created)
+ }
+ pub fn files(&self,id:&str,root:&Path)->Vec<PathBuf>{
+  let Some(d)=self.events.get(id).filter(|d|d.enabled) else{return vec![]};
+  let Ok(root)=root.canonicalize() else{return vec![]};
+  let mut out=Vec::new();
+  if matches!(d.audio.mode,Mode::Folder|Mode::Mixed){
+   if let Some(dir)=d.audio.folder_path.as_deref().and_then(|p|inside(&root,p)){scan(&root,&dir,d.audio.recursive,0,&mut out);}
+  }
+  if matches!(d.audio.mode,Mode::Files|Mode::Mixed){for p in &d.audio.file_paths{if let Some(p)=inside(&root,p).filter(|p|p.is_file()&&valid_mp3(p)){out.push(p);}}}
+  out.sort();out.dedup();out
+ }
+ pub fn sound(&self,id:&str,files:&[PathBuf],bags:&mut HashMap<String,ShuffleBag>,cursors:&mut HashMap<String,usize>)->Option<Sound>{
+  use rand::seq::SliceRandom;
+  let d=self.events.get(id).filter(|d|d.enabled)?;
+  let file=match d.audio.selection{
+   Selection::Fixed=>files.first()?.clone(),
+   Selection::Random=>files.choose(&mut rand::thread_rng())?.clone(),
+   Selection::Sequential=>{if files.is_empty(){return None;}let n=cursors.entry(id.into()).or_default();let p=files[*n%files.len()].clone();*n=n.wrapping_add(1);p},
+   Selection::ShuffleBag=>{let names:Vec<_>=files.iter().filter_map(|p|p.to_str().map(str::to_owned)).collect();PathBuf::from(bags.entry(id.into()).or_default().next(&names)?)}
+  };
+  Some(Sound{file,volume:d.audio.volume/100.0})
+ }
+}
+fn scan(root:&Path,dir:&Path,recursive:bool,depth:usize,out:&mut Vec<PathBuf>){
+ if depth>16||out.len()>=10000{return;}
+ let Ok(entries)=fs::read_dir(dir)else{return;};
+ for e in entries.flatten(){
+  if out.len()>=10000{break;}
+  let Ok(kind)=e.file_type()else{continue;};
+  // Do not traverse symlinks or junctions outside the canonical root.
+  if kind.is_symlink(){continue;}
+  let Some(p)=inside(root,&e.path())else{continue;};
+  if kind.is_file()&&valid_mp3(&p){out.push(p);}
+  else if kind.is_dir()&&recursive{scan(root,&p,recursive,depth+1,out);}
+ }
+}
+#[cfg(test)]mod tests{
+ use super::*;
+ #[test]fn comments_and_seconds(){let v=parse_jsonc(r#"{"url":"http://a/b",/*中文*/"time":"0.01s"//comment
+}"#).unwrap();assert_eq!(v["url"],"http://a/b");assert_eq!(serde_json::from_value::<Seconds>(v["time"].clone()).unwrap(),Seconds(10));assert_eq!(serde_json::from_str::<Seconds>("\"0.1s\"").unwrap(),Seconds(100));assert!(serde_json::from_str::<Seconds>("\"0.0001s\"").is_err());assert!(parse_jsonc("/* missing").is_err());}
+ #[test]fn folder_scan_and_traversal(){let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let c=Catalog::parse(r#"{"events":{"TEST":{"display_name":"測試","channel":"main","priority":1,"audio":{"mode":"folder","folder_path":"擊殺/單殺"}}}}"#).unwrap();c.create_folders(&root).unwrap();fs::write(root.join("擊殺/單殺/任意.MP3"),b"test").unwrap();assert_eq!(c.files("TEST",&root).len(),1);assert!(Catalog::parse(r#"{"events":{"TEST":{"display_name":"測試","channel":"main","priority":1,"audio":{"mode":"folder","folder_path":"../escape"}}}}"#).is_err());fs::remove_dir_all(root).unwrap();}
+}
