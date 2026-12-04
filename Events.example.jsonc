@@ -5,7 +5,7 @@
   "events": {
     "SOLO_KILL": {
       "display_name": "單殺",
-      // 此範例尚未接上獨立遊戲規則引擎，暫供手動試播。
+      // 通用單殺範例；不是原作者 Kill Sound 的完整規則。
       "enabled": true,
       "channel": "main", // main 或 exception
       "priority": 5, // 1～7；示例值，不代表舊版實際優先級

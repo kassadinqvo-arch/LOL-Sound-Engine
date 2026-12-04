@@ -5,6 +5,8 @@ mod profiles;
 mod lifecycle;
 mod catalog;
 mod event_store;
+mod game_source;
+mod rules;
 use event_store::{Store,SaveError};
 use catalog::Catalog;
 use std::collections::HashMap;
@@ -31,6 +33,8 @@ struct Config {
     background: Background,
     #[serde(default)]
     event_sounds: BTreeMap<String, Sound>,
+    #[serde(default)]
+    source: Option<game_source::SourceConfig>,
 }
 #[derive(Deserialize)]
 struct Paths {
@@ -90,6 +94,7 @@ impl Config {
         for (name,sound) in &c.event_sounds {
             if name.trim()!=name || name.is_empty() || name.len()>128 || !sound.volume.is_finite() || !(0.0..=1.0).contains(&sound.volume) || sound.file.as_os_str().is_empty() || !sound.file.extension().and_then(|x|x.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("mp3")) {return Err("invalid event sound".into());}
         }
+        if let Some(s)=&mut c.source {for p in [&mut s.manager_file,&mut s.riot_certificate].into_iter().flatten(){if p.is_relative(){*p=root.join(&*p);}}if let Some(port)=s.manager_file.as_deref().and_then(game_source::discover_port){c.server.api_manager_port=port;}}
         // This is a preview, not the legacy replacement. Never bind its production port.
         if c.server.port == 8787 || c.server.port == 0 || c.server.port == c.server.api_manager_port {
             return Err("preview port must differ from legacy and API ports".into());
@@ -113,6 +118,7 @@ struct Snapshot {
     fade_ms: u64,
     api_connected: bool,
     event_decks: Vec<DeckView>,
+    source: Option<String>,
 }
 struct Runtime {
     snap: Snapshot,
@@ -168,15 +174,20 @@ impl App {
 async fn run_inputs(app: Arc<App>) {
     let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(1)).build().expect("HTTP client");
     let url=format!("http://127.0.0.1:{}/api/status",app.config.server.api_manager_port);
+    let source=app.config.source.clone();
+    let mut reader=source.as_ref().and_then(|c|game_source::Reader::new(c).map_err(|e|eprintln!("Game source initialization: {e}")).ok());
+    let mut cursor=game_source::Cursor::default();let mut rules=rules::Rules::default();
     let mut tick=tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         tick.tick().await;
         let cfg=tokio::fs::read_to_string(&app.config.paths.lol_game_cfg).await.ok();
-        let status=match client.get(&url).send().await {
-            Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),
-            _=>None,
+        let input=if let (Some(c),Some(r))=(&source,&mut reader){r.poll(c,app.config.server.api_manager_port).await}else{None};
+        let (status,data,source_name)=if source.is_some(){match input{Some(i)=>(Some(i.status),i.data,Some(i.source)),None=>(None,None,None)}}else{
+            let s=match client.get(&url).send().await{Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),_=>None};let name=s.as_ref().map(|_|"legacy_custom");(s,None,name)
         };
+        let mut triggers=Vec::new();if let (Some(s),Some(d),Some(name))=(&status,&data,source_name){let id=format!("{}:{}",s.manager.instance_id,s.lol.session_id);for event in cursor.events(name,&id,d){triggers.push((id.clone(),event));}}
+        
         let mut rt=app.runtime.lock().await;
         let old=serde_json::to_string(&rt.snap).ok();
         if let Some(cfg)=cfg {
@@ -188,7 +199,7 @@ async fn run_inputs(app: Arc<App>) {
                 }
             }
         }
-        rt.snap.api_connected=status.is_some();
+        rt.snap.api_connected=status.is_some();rt.snap.source=source_name.map(str::to_owned);
         if let Some(status)=status {
             match session_action(&status,rt.snap.session.as_deref()) {
                 SessionAction::Start(id)=>{
@@ -208,6 +219,8 @@ async fn run_inputs(app: Arc<App>) {
         if rt.snap.active && rt.snap.track_id.is_none() && Instant::now()>=rt.next_retry { app.select(&mut rt); }
         rt.snap.gain=if rt.snap.active {background_gain(rt.snap.base.unwrap_or(0.0),rt.mixer.busy(),false,false)} else {0.0};
         if old!=serde_json::to_string(&rt.snap).ok() {app.publish(&rt);}
+        drop(rt);
+        for (session,event) in triggers {let catalog={app.event_store.lock().await.as_mut().map(|s|s.refresh())};if let Some(c)=catalog{for id in rules.candidates(&c,&event,&session,Instant::now()){let Some(d)=c.events.get(&id)else{continue};let allowed={let rt=app.runtime.lock().await;rt.snap.event_decks.iter().find(|x|x.channel==d.channel&&!x.retiring).is_none_or(|owner|c.events.get(&owner.name).is_none_or(|old|d.priority>=old.priority))};if !allowed{continue;}let cmd=if d.channel==Channel::Main{EventCommand::Auto{name:id.clone(),level6:false}}else{EventCommand::Play{channel:d.channel,name:id.clone()}};let mut headers=HeaderMap::new();headers.insert("origin",format!("http://127.0.0.1:{}",app.config.server.port).parse().unwrap());let response=event_command(State(app.clone()),headers,Json(cmd)).await;if response.status().is_success(){rules.accepted(&id,Instant::now());}}}}
     }
 }
 async fn run_mixer(app:Arc<App>){
@@ -445,6 +458,7 @@ async fn legacy_post(State(app):State<Arc<App>>,mut headers:HeaderMap,OriginalUr
  // Native loopback clients do not send Origin. Browser requests must match it.
  if headers.get("origin").is_some_and(|h|h.to_str().ok()!=Some(origin.as_str())){return StatusCode::FORBIDDEN.into_response();}
  headers.insert("origin",origin.parse().unwrap());
+ if app.config.source.is_some()&&matches!(uri.path(),"/api/play"|"/api/main-play"|"/api/exception-play"|"/api/main-handoff"){return (StatusCode::CONFLICT,Json(json!({"ok":false,"reason":"STANDALONE_RULE_SOURCE_ACTIVE"}))).into_response();}
  let name=v["name"].as_str().unwrap_or("").trim().to_uppercase();
  let cmd=match uri.path(){
   "/api/play"|"/api/main-play"=>EventCommand::Auto{name,level6:false},
@@ -476,7 +490,7 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let config=Config::load(&std::fs::canonicalize(cfg)?)?;
     let store=config.paths.events_file.as_ref().map(|p|Store::open(p.clone())).transpose().map_err(|e|format!("Events JSONC: {e}"))?;
     let port=config.server.port;
-    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:None,gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new()};
+    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:None,gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),source:None};
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
