@@ -34,7 +34,7 @@ test('real Rust server, MP3 playback, range, reconnect and lifecycle',{timeout:9
   const apiPort=await listen(api);
   probe=http.createServer();const port=await listen(probe);await close(probe);
   const conf=path.join(dir,'config.json');
-  await fs.writeFile(conf,JSON.stringify({paths:{sound_player_html:path.join(repo,'web','Sound_Player.html'),sound_manager_html:path.join(repo,'web','Sound_Manager.html'),bgm_default:'music',lol_game_cfg:'game.cfg',shuffle_state:'state.json'},server:{port,api_manager_port:apiPort},background:{volume_scale:'fraction',fade_in_ms:150,fade_out_ms:150,duck_in_ms:100,duck_out_ms:100}}));
+  await fs.writeFile(conf,JSON.stringify({paths:{sound_player_html:path.join(repo,'web','Sound_Player.html'),sound_manager_html:path.join(repo,'web','Sound_Manager.html'),bgm_default:'music',lol_game_cfg:'game.cfg',shuffle_state:'state.json',event_root:'music'},event_sounds:{TEST_MAIN:{file:'test one.mp3',volume:0.8},TEST_EXCEPTION:{file:'test two.MP3',volume:0.5}},server:{port,api_manager_port:apiPort},background:{volume_scale:'fraction',fade_in_ms:150,fade_out_ms:150,duck_in_ms:100,duck_out_ms:100}}));
   const exe=process.env.ENGINE_EXE||path.join(repo,'target','x86_64-pc-windows-msvc','release','LOL_Sound_Engine.exe');
   child=spawn(exe,['--config',conf],{stdio:'inherit'});child.on('error',e=>childError=e);
   const base='http://127.0.0.1:'+port;
@@ -51,6 +51,22 @@ test('real Rust server, MP3 playback, range, reconnect and lifecycle',{timeout:9
   await fs.writeFile(cfg,'MusicVolume=0.35\n');
   await page.waitForFunction(()=>Math.abs(currentLevel()-0.35)<0.02);
   assert.equal(await fs.readFile(cfg,'utf8'),'MusicVolume=0.35\n');
+  async function event(action,channel,name){
+   return page.evaluate(async body=>{const r=await fetch('/api/preview/events',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});if(!r.ok)throw Error(r.status);return r.json();},{action,channel,...(name?{name}:{})});
+  }
+  const m=await event('play','main','TEST_MAIN');
+  await page.waitForFunction(id=>eventPlayers.get(id)?.audio.currentTime>0.2,m.playback_id);
+  await page.waitForFunction(()=>Math.abs(currentLevel()-0.07)<0.02);
+  const e=await event('play','exception','TEST_EXCEPTION');
+  await page.waitForFunction(id=>eventPlayers.get(id)?.audio.currentTime>0.2,e.playback_id);
+  await page.waitForFunction(id=>Math.abs(eventPlayers.get(id).audio.volume-0.56)<0.02,m.playback_id);
+  await fs.writeFile(cfg,'MusicVolume=0.5\n');
+  await page.waitForFunction(()=>Math.abs(currentLevel()-0.10)<0.02);
+  await event('stop','exception');
+  await page.waitForFunction(id=>Math.abs(eventPlayers.get(id).audio.volume-0.8)<0.02,m.playback_id);
+  assert.ok(Math.abs(await page.evaluate(()=>currentLevel())-0.10)<0.02);
+  await event('stop','main');
+  await page.waitForFunction(()=>eventPlayers.size===0&&Math.abs(currentLevel()-0.5)<0.02);
   available=false;
   await eventually(async()=>!(await status()).api_connected);
   assert.equal((await status()).track_id,first.track_id);

@@ -50,9 +50,45 @@ function ramp(target,ms,stop=false){
 }
 function flush(){if(pending&&ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(pending));}
 function report(action){if(!track||!latest||!latest.active||latest.track_id!==track||pending)return;pending={action,epoch,track_id:track};flush();}
+const eventPlayers=new Map(),eventPending=new Map();
+function clearEvent(id){
+  const d=eventPlayers.get(id);if(!d)return;
+  eventPlayers.delete(id);eventPending.delete(id);cancelAnimationFrame(d.frame);
+  d.audio.pause();d.audio.removeAttribute("src");d.audio.load();
+}
+function eventReport(id,action){
+  if(!eventPlayers.has(id)||eventPending.has(id))return;
+  const msg={action,epoch,playback_id:id};eventPending.set(id,msg);
+  if(ws&&ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(msg));
+}
+function eventRamp(d,target,ms){
+  cancelAnimationFrame(d.frame);d.target=target;
+  const from=d.audio.volume,start=performance.now();
+  if(!ms){d.audio.volume=target;return;}
+  const step=()=>{const p=Math.min(1,(performance.now()-start)/ms);d.audio.volume=from+(target-from)*p;if(p<1)d.frame=requestAnimationFrame(step);};
+  d.frame=requestAnimationFrame(step);
+}
+function receiveEvents(s){
+  if(epoch!==s.epoch)for(const id of eventPlayers.keys())clearEvent(id);
+  const decks=s.event_decks||[],ids=new Set(decks.map(d=>d.id));
+  for(const id of eventPlayers.keys())if(!ids.has(id))clearEvent(id);
+  for(const view of decks){
+    const target=Math.max(0,Math.min(1,view.gain));
+    let d=eventPlayers.get(view.id);
+    if(d){if(eventPending.has(view.id)){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(eventPending.get(view.id)));}else if(d.target!==target)eventRamp(d,target,view.fade_ms);continue;}
+    const el=new Audio();el.preload="auto";el.volume=target;
+    d={audio:el,target,frame:0};eventPlayers.set(view.id,d);
+    el.addEventListener("ended",()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_ended");});
+    el.addEventListener("error",()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_failed");});
+    el.src="/event-audio/"+encodeURIComponent(view.id);
+    el.play().catch(()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_failed");});
+  }
+}
+
 let playGeneration=0;
 async function receive(s){
   const previous=latest;latest=s;
+  receiveEvents(s);
   if(epoch!==s.epoch){++playGeneration;clearTrack();epoch=s.epoch;}
   if(!s.active||!s.track_id){++playGeneration;if(track&&(!previous||previous.active||previous.track_id!==s.track_id))ramp(0,s.active?100:s.fade_ms,true);return;}
   if(track===s.track_id){

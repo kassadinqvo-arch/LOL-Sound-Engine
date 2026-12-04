@@ -2,10 +2,16 @@
 <html lang="en"><meta charset="utf-8"><title>LOL Sound Engine preview</title>
 <style>body{font:16px system-ui;max-width:740px;margin:40px auto;padding:0 18px;color:#e8edf3;background:#18212c}pre{white-space:pre-wrap;background:#263242;padding:20px;border-radius:8px}a{color:#a7d4ff}</style>
 <h1>BACKGROUND development preview</h1>
-<p>This isolated preview is not a replacement for the legacy sound service. MAIN and EXCEPTION integration is pending.</p>
+<p>This isolated preview is not a replacement for the legacy sound service. Basic MAIN/EXCEPTION playback and ducking are available; legacy compatibility and handoff are pending.</p>
 <p>OBS test source: <a href="/player">/player</a> (only one playback client).</p>
+<p><label>Event <select id="sound"></select></label> <button id="mainPlay">Play MAIN</button> <button id="exceptionPlay">Play EXCEPTION</button> <button id="mainStop">Stop MAIN</button> <button id="exceptionStop">Stop EXCEPTION</button></p><p id="eventResult" role="status"></p>
 <pre id="status">Connecting…</pre>
 <script>
 async function refresh(){try{const r=await fetch("/api/background-preview",{cache:"no-store"});if(!r.ok)throw Error(r.status);document.getElementById("status").textContent=JSON.stringify(await r.json(),null,2);}catch(e){document.getElementById("status").textContent=String(e);}finally{setTimeout(refresh,1000);}}
 refresh();
+const picker=document.getElementById("sound"),result=document.getElementById("eventResult");
+async function catalog(){try{const r=await fetch("/api/preview/events");if(!r.ok)throw Error(r.status);for(const name of (await r.json()).names){const o=document.createElement("option");o.value=name;o.textContent=name;picker.append(o);}if(!picker.options.length)result.textContent="No local event sounds configured.";}catch(e){result.textContent=String(e);}}
+async function command(action,channel){try{const body={action,channel};if(action==="play")body.name=picker.value;const r=await fetch("/api/preview/events",{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify(body)});if(!r.ok)throw Error(r.status);result.textContent="Accepted (preview)";}catch(e){result.textContent=String(e);}}
+for(const channel of ["main","exception"])for(const action of ["play","stop"]){document.getElementById(channel+action[0].toUpperCase()+action.slice(1)).onclick=()=>command(action,channel);}
+catalog();
 </script></html>

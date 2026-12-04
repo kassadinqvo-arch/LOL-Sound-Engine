@@ -13,7 +13,8 @@
       "disadvantage_22": "./assets/bgm/disadvantage_22",
       "advantage_32": "./assets/bgm/advantage_32",
       "disadvantage_32": "./assets/bgm/disadvantage_32"
-    }
+    },
+    "event_root": "./assets/events"
   },
   "server": {
     "port": 18787,
@@ -25,5 +26,6 @@
     "fade_out_ms": 3000,
     "duck_in_ms": 1000,
     "duck_out_ms": 2000
-  }
+  },
+  "event_sounds": {}
 }
