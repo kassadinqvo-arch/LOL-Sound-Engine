@@ -36,5 +36,9 @@
     "manager_file": null,
     "fallback_official": true,
     "riot_certificate": null
+  },
+  "output": {
+    "obs": false,
+    "native": true
   }
 }

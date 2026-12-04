@@ -7,6 +7,8 @@ mod catalog;
 mod event_store;
 mod game_source;
 mod rules;
+#[cfg(windows)] mod native_audio;
+use std::sync::atomic::{AtomicBool,Ordering};
 use event_store::{Store,SaveError};
 use catalog::Catalog;
 use std::collections::HashMap;
@@ -35,7 +37,12 @@ struct Config {
     event_sounds: BTreeMap<String, Sound>,
     #[serde(default)]
     source: Option<game_source::SourceConfig>,
+    #[serde(default)] output: OutputSettings,
 }
+#[derive(Clone,Copy,Deserialize,Serialize)]
+#[serde(default,deny_unknown_fields)]
+struct OutputSettings{obs:bool,native:bool}
+impl Default for OutputSettings{fn default()->Self{Self{obs:true,native:false}}}
 #[derive(Deserialize)]
 struct Paths {
     sound_player_html: PathBuf,
@@ -142,6 +149,7 @@ struct App {
     player: Mutex<()>,
     shutdown: watch::Sender<bool>,
     event_store: Mutex<Option<Store>>,
+    obs_on:AtomicBool,native_on:AtomicBool,native_ready:AtomicBool,output_path:PathBuf,output_lock:Mutex<()>,
 }
 impl App {
     fn sync_events(&self,rt:&mut Runtime){
@@ -238,6 +246,19 @@ async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Re
     }
     next.run(req).await
 }
+async fn output_status(State(app):State<Arc<App>>)->Json<Value>{Json(json!({"obs":app.obs_on.load(Ordering::Acquire),"native":app.native_on.load(Ordering::Acquire),"native_ready":app.native_ready.load(Ordering::Acquire),"obs_connected":app.player.try_lock().is_err(),"native_supported":cfg!(windows)}))}
+async fn output_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(v):Json<OutputSettings>)->Response{
+ let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+ if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
+ if v.native&&!cfg!(windows){return StatusCode::BAD_REQUEST.into_response();}
+ let _guard=app.output_lock.lock().await;
+ if let Err(e)=background::save_state(&v,&app.output_path){return (StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))).into_response();}
+ app.obs_on.store(v.obs,Ordering::Release);app.native_on.store(v.native,Ordering::Release);
+ if !v.native{app.native_ready.store(false,Ordering::Release);}
+ let mut rt=app.runtime.lock().await;
+ if !v.obs&&!v.native{rt.pending_cross=None;rt.mixer.stop(Channel::Main);rt.mixer.stop(Channel::Exception);app.sync_events(&mut rt);}
+ app.publish(&rt);Json(json!({"ok":true})).into_response()
+}
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
     Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.config.server.port,"pid":std::process::id()}))
 }
@@ -325,6 +346,7 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
         }
     };
     {
+            if !app.obs_on.load(Ordering::Acquire)&&!app.native_on.load(Ordering::Acquire){return (StatusCode::CONFLICT,Json(json!({"ok":false,"reason":"OUTPUTS_DISABLED"}))).into_response();}
             let Some(root)=app.config.paths.event_root.as_ref() else{return StatusCode::NOT_FOUND.into_response()};
             let mut selected=None;
             let mut late_rule=None;
@@ -379,6 +401,7 @@ async fn ws(State(app):State<Arc<App>>,headers:HeaderMap,upgrade:WebSocketUpgrad
     upgrade.on_upgrade(move|socket|player_socket(app,socket)).into_response()
 }
 async fn player_socket(app:Arc<App>,mut socket:WebSocket){
+    if !app.obs_on.load(Ordering::Acquire){let _=socket.send(Message::Close(None)).await;return;}
     // Exactly one playback client; control page uses read-only HTTP.
     let Ok(_guard)=app.player.try_lock() else {let _=socket.send(Message::Close(None)).await;return};
     let mut shutdown=app.shutdown.subscribe();
@@ -390,6 +413,7 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
             _=shutdown.changed()=>{if *shutdown.borrow(){let _=socket.send(Message::Close(None)).await;break;}},
             update=rx.changed()=>{
                 if update.is_err(){break;}
+                if !app.obs_on.load(Ordering::Acquire){let _=socket.send(Message::Close(None)).await;break;}
                 let snap=rx.borrow_and_update().clone();
                 if socket.send(Message::Text(serde_json::to_string(&snap).unwrap().into())).await.is_err(){break;}
             }
@@ -400,6 +424,13 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                     _ => break,
                 };
                 let Ok(v)=serde_json::from_str::<Value>(&s) else {continue;};
+                if !app.native_ready.load(Ordering::Acquire) {player_report(&app,&v).await;}
+            }
+        }
+    }
+}
+
+async fn player_report(app:&App,v:&Value){
                 if v["action"]=="event_position" {
                     let mut rt=app.runtime.lock().await;
                     if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) {
@@ -409,14 +440,14 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                             if old!=rt.snap.event_decks{app.publish(&rt);}
                         }
                     }
-                    continue;
+                    return;
                 }
                 if v["action"]=="event_ended" || v["action"]=="event_failed" {
                     let mut rt=app.runtime.lock().await;
                     if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) {if let Some(d)=rt.snap.event_decks.iter().find(|d|Some(d.id.as_str())==v["playback_id"].as_str()).cloned(){if rt.mixer.terminal(&d.id){let state=if v["action"]=="event_failed"{"FAILED"}else if d.retiring{"INTERRUPTED"}else{"ENDED"};rt.journal.emit(state,&d,Some(if state=="ENDED"{"NATURAL_END"}else{"PLAYER_TERMINAL"}),None);app.sync_events(&mut rt);app.publish(&rt);}}}
-                    continue;
+                    return;
                 }
-                if v["action"]!="ended" && v["action"]!="failed" {continue;}
+                if v["action"]!="ended" && v["action"]!="failed" {return;}
                 let mut rt=app.runtime.lock().await;
                 if rt.snap.active && v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) && v["track_id"].as_str().is_some() && v["track_id"].as_str()==rt.snap.track_id.as_deref(){
                     rt.snap.fade_ms=app.config.background.fade_in_ms;
@@ -427,11 +458,7 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                     } else { app.select(&mut rt); }
                     app.publish(&rt);
                 }
-            }
-        }
-    }
 }
-
 #[derive(Deserialize,Default)]
 #[serde(default)]
 struct LifecycleQuery{after:u64,wait_ms:u64,epoch:Option<String>}
@@ -496,11 +523,14 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
     let pool_state_path=background::sibling_path(&config.paths.shuffle_state,".events.json");
     let pool_state=PoolState::load(&pool_state_path);
-    let app=Arc::new(App{config,pool_state_path,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store)});
+    let output_path=background::sibling_path(&config.paths.shuffle_state,".output.json");
+    let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or(config.output);
+    let app=Arc::new(App{config,pool_state_path,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(())});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
+    #[cfg(windows)] native_audio::spawn(app.clone());
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/output",get(output_status).post(output_set)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).with_graceful_shutdown(async move{while !*shutdown_rx.borrow(){if shutdown_rx.changed().await.is_err(){break;}}}).await?;
     Ok(())
 }
