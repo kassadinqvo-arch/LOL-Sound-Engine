@@ -2,6 +2,16 @@
 use crate::{App,events::DeckView};
 use std::{collections::{HashMap,HashSet},fs::File,io::BufReader,path::{Path,PathBuf},sync::{Arc,atomic::Ordering},time::{Duration,Instant}};
 use rodio::{Decoder,OutputStream,OutputStreamHandle,Sink,Source};
+use cpal::traits::{HostTrait,DeviceTrait};
+pub fn devices()->Vec<String>{
+ let mut names:Vec<_>=cpal::default_host().output_devices().ok().into_iter().flatten().filter_map(|d|d.name().ok()).collect();names.sort();names.dedup();names
+}
+fn resolve_device(wanted:Option<&str>)->Option<(cpal::Device,String,bool)>{
+ let host=cpal::default_host();
+ if let Some(name)=wanted{if let Some(device)=host.output_devices().ok().and_then(|mut ds|ds.find(|d|d.name().ok().as_deref()==Some(name))){return Some((device,name.to_owned(),false));}}
+ let device=host.default_output_device()?;let name=device.name().ok()?;Some((device,name,wanted.is_some()))
+}
+fn report_status(app:&App,msg:String){if let Ok(mut s)=app.native_status.lock(){*s=msg;}}
 struct Voice{sink:Sink,duration:u64,start:f32,target:f32,current:f32,at:Instant,fade:Duration,seek:u64,finished:bool}
 impl Voice{
  fn open(handle:&OutputStreamHandle,path:&Path)->Result<Self,String>{
@@ -22,9 +32,26 @@ pub fn spawn(app:Arc<App>){
  std::thread::Builder::new().name("wasapi-audio".into()).spawn(move||{
   let mut stream=None;let mut voices:HashMap<String,Voice>=HashMap::new();let mut failures=HashSet::new();
   let mut next_retry=Instant::now();let mut bg:Option<(String,Voice)>=None;let mut bg_failed=None::<String>;
+  let mut selected=None::<String>;let mut applied=None::<String>;let mut next_probe=Instant::now();let mut bg_resume=None::<(String,u64)>;
   while !*app.shutdown.borrow(){
-   if !app.native_on.load(Ordering::Acquire){app.native_ready.store(false,Ordering::Release);voices.clear();failures.clear();bg=None;bg_failed=None;stream=None;std::thread::sleep(Duration::from_millis(100));continue;}
-   if stream.is_none(){if Instant::now()<next_retry{std::thread::sleep(Duration::from_millis(100));continue;}match OutputStream::try_default(){Ok(s)=>{stream=Some(s);app.native_ready.store(true,Ordering::Release);},Err(e)=>{eprintln!("Native audio device: {e}");app.native_ready.store(false,Ordering::Release);next_retry=Instant::now()+Duration::from_secs(2);continue;}}}
+   if !app.native_on.load(Ordering::Acquire){app.native_ready.store(false,Ordering::Release);voices.clear();failures.clear();bg=None;bg_failed=None;stream=None;applied=None;report_status(&app,"Disabled".into());std::thread::sleep(Duration::from_millis(100));continue;}
+   let wanted=app.native_device.lock().ok().and_then(|d|d.clone());
+   let now=Instant::now();
+   if wanted!=selected||now>=next_probe||(stream.is_none()&&now>=next_retry){
+    selected=wanted.clone();next_probe=now+Duration::from_secs(2);
+    let resolved=resolve_device(wanted.as_deref());
+    let resolved_name=resolved.as_ref().map(|(_,name,_)|name.clone());
+    if stream.is_none()||applied!=resolved_name{
+     app.native_ready.store(false,Ordering::Release);
+     if let Some((id,v))=&bg{bg_resume=Some((id.clone(),v.sink.get_pos().as_millis() as u64));}
+     voices.clear();failures.clear();bg=None;bg_failed=None;stream=None;applied=None;
+     if let Some((device,name,fallback))=resolved{match OutputStream::try_from_device(&device){
+      Ok(s)=>{stream=Some(s);applied=Some(name.clone());app.native_ready.store(true,Ordering::Release);report_status(&app,if fallback{format!("Requested device unavailable; using {name}")}else{format!("Playing via {name}")});},
+      Err(e)=>{report_status(&app,format!("Cannot open device: {e}"));next_retry=now+Duration::from_secs(2);}
+     }}else{report_status(&app,"No output device available".into());next_retry=now+Duration::from_secs(2);}
+    }else if let Some((_,name,fallback))=resolved{report_status(&app,if fallback{format!("Requested device unavailable; using {name}")}else{format!("Playing via {name}")});}
+   }
+   if stream.is_none(){std::thread::sleep(Duration::from_millis(100));continue;}
    let Some((_,output))=stream.as_ref()else{continue};
    let plan=handle.block_on(async{
     let rt=app.runtime.lock().await;
@@ -46,7 +73,7 @@ pub fn spawn(app:Arc<App>){
     }
    }
    if let Some((id,path,gain,fade,active))=plan.background{
-    if bg.as_ref().is_none_or(|(old,_)|old!=&id)&&active&&bg_failed.as_ref()!=Some(&id){bg=None;match Voice::open(output,&path){Ok(v)=>bg=Some((id.clone(),v)),Err(_)=>{bg_failed=Some(id.clone());reports.push(serde_json::json!({"action":"failed","track_id":id,"epoch":plan.epoch}));}}}
+    if bg.as_ref().is_none_or(|(old,_)|old!=&id)&&active&&bg_failed.as_ref()!=Some(&id){bg=None;match Voice::open(output,&path){Ok(v)=>{if let Some((old,pos))=bg_resume.take(){if old==id{let _=v.sink.try_seek(Duration::from_millis(pos));}}bg=Some((id.clone(),v));},Err(_)=>{bg_failed=Some(id.clone());reports.push(serde_json::json!({"action":"failed","track_id":id,"epoch":plan.epoch}));}}}
     if let Some((old,v))=&mut bg{if old==&id{v.gain(gain as f32,fade);if v.sink.empty()&&!v.finished{v.finished=true;reports.push(serde_json::json!({"action":"ended","track_id":id,"epoch":plan.epoch}));}}}
     if !active&&bg.as_ref().is_some_and(|(_,v)|v.current<=0.00001&&v.target<=0.00001){bg=None;}
    }else{bg=None;bg_failed=None;}

@@ -43,10 +43,10 @@ struct Config {
     source: Option<game_source::SourceConfig>,
     #[serde(default)] output: OutputSettings,
 }
-#[derive(Clone,Copy,Deserialize,Serialize)]
+#[derive(Clone,Deserialize,Serialize)]
 #[serde(default,deny_unknown_fields)]
-struct OutputSettings{obs:bool,native:bool}
-impl Default for OutputSettings{fn default()->Self{Self{obs:true,native:false}}}
+struct OutputSettings{obs:bool,native:bool,device:Option<String>}
+impl Default for OutputSettings{fn default()->Self{Self{obs:true,native:false,device:None}}}
 #[derive(Deserialize)]
 struct Paths {
     sound_player_html: PathBuf,
@@ -157,6 +157,7 @@ struct App {
     shutdown: watch::Sender<bool>,
     event_store: Mutex<Option<Store>>,
     obs_on:AtomicBool,native_on:AtomicBool,native_ready:AtomicBool,output_path:PathBuf,output_lock:Mutex<()>,
+    native_device:std::sync::Mutex<Option<String>>,native_status:std::sync::Mutex<String>,
 }
 impl App {
     fn sync_events(&self,rt:&mut Runtime){
@@ -255,13 +256,21 @@ async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Re
     }
     next.run(req).await
 }
-async fn output_status(State(app):State<Arc<App>>)->Json<Value>{Json(json!({"obs":app.obs_on.load(Ordering::Acquire),"native":app.native_on.load(Ordering::Acquire),"native_ready":app.native_ready.load(Ordering::Acquire),"obs_connected":app.player.try_lock().is_err(),"native_supported":cfg!(windows)}))}
+async fn output_status(State(app):State<Arc<App>>)->Json<Value>{
+ #[cfg(windows)] let devices=tokio::task::spawn_blocking(native_audio::devices).await.unwrap_or_default();
+ #[cfg(not(windows))] let devices:Vec<String>=vec![];
+ let device=app.native_device.lock().ok().and_then(|d|d.clone());
+ let status=app.native_status.lock().map(|s|s.clone()).unwrap_or_default();
+ Json(json!({"obs":app.obs_on.load(Ordering::Acquire),"native":app.native_on.load(Ordering::Acquire),"native_ready":app.native_ready.load(Ordering::Acquire),"obs_connected":app.player.try_lock().is_err(),"native_supported":cfg!(windows),"device":device,"devices":devices,"native_status":status}))
+}
 async fn output_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(v):Json<OutputSettings>)->Response{
  let expected=format!("http://127.0.0.1:{}",app.config.server.port);
  if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
  if v.native&&!cfg!(windows){return StatusCode::BAD_REQUEST.into_response();}
+ if v.device.as_ref().is_some_and(|n|n.trim().is_empty()||n.len()>512){return (StatusCode::BAD_REQUEST,Json(json!({"error":"invalid device name"}))).into_response();}
  let _guard=app.output_lock.lock().await;
  if let Err(e)=background::save_state(&v,&app.output_path){return (StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))).into_response();}
+ if let Ok(mut d)=app.native_device.lock(){*d=v.device.clone();}
  app.obs_on.store(v.obs,Ordering::Release);app.native_on.store(v.native,Ordering::Release);
  if !v.native{app.native_ready.store(false,Ordering::Release);}
  let mut rt=app.runtime.lock().await;
@@ -578,7 +587,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let volume_path=background::sibling_path(&config.paths.shuffle_state,".volumes.json");let volumes=Volumes::load(&volume_path);
     let output_path=background::sibling_path(&config.paths.shuffle_state,".output.json");
     let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or(config.output);
-    let app=Arc::new(App{config,pool_state_path,volume_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(())});
+    let app=Arc::new(App{config,pool_state_path,volume_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     #[cfg(windows)] native_audio::spawn(app.clone());
     tokio::spawn(run_inputs(app.clone()));

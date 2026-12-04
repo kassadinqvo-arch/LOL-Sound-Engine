@@ -5,7 +5,8 @@ use std::{path::PathBuf,process::{Child,Command},time::Duration,io::Write};
 pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let root=std::env::current_exe()?.parent().ok_or("missing executable directory")?.to_path_buf();
  let path=root.join("Settings.jsonc");
- let cfg=std::fs::read_to_string(&path).ok().and_then(|s|crate::catalog::parse_jsonc(&s).ok()).unwrap_or_else(||serde_json::from_str(include_str!("../config.example.json")).expect("embedded config"));
+ let mut cfg=std::fs::read_to_string(&path).ok().and_then(|s|crate::catalog::parse_jsonc(&s).ok()).unwrap_or_else(||serde_json::from_str(include_str!("../config.example.json")).expect("embedded config"));
+ if let Ok(raw)=std::fs::read_to_string(crate::background::sibling_path(&root.join("Data").join("shuffle.json"),".output.json")){if let Ok(v)=serde_json::from_str::<crate::OutputSettings>(&raw){cfg["output"]=json!(v);}}
  let mut fonts=egui::FontDefinitions::default();
  for file in ["C:/Windows/Fonts/msyh.ttc","C:/Windows/Fonts/mingliu.ttc","C:/Windows/Fonts/simhei.ttf"]{
   if let Ok(bytes)=std::fs::read(file){fonts.font_data.insert("cjk".into(),egui::FontData::from_owned(bytes).into());fonts.families.entry(egui::FontFamily::Proportional).or_default().push("cjk".into());fonts.families.entry(egui::FontFamily::Monospace).or_default().push("cjk".into());break;}
@@ -74,7 +75,8 @@ impl eframe::App for Launcher{
      }
      ui.separator();ui.heading("音訊輸出");
      let mut obs=self.cfg["output"]["obs"].as_bool().unwrap_or(false);let mut native=self.cfg["output"]["native"].as_bool().unwrap_or(true);
-     ui.checkbox(&mut obs,"OBS Browser Source");ui.checkbox(&mut native,"Windows 原生音訊");self.cfg["output"]=json!({"obs":obs,"native":native});
+     ui.checkbox(&mut obs,"OBS Browser Source");ui.checkbox(&mut native,"Windows 原生音訊");self.cfg["output"]["obs"]=json!(obs);self.cfg["output"]["native"]=json!(native);
+     let mut device=string(&self.cfg["output"]["device"]);egui::ComboBox::from_label("音訊輸出裝置").selected_text(if device.is_empty(){"Windows 預設"}else{device.as_str()}).show_ui(ui,|ui|{ui.selectable_value(&mut device,String::new(),"Windows 預設");for name in crate::native_audio::devices(){ui.selectable_value(&mut device,name.clone(),name);}});self.cfg["output"]["device"]=if device.is_empty(){Value::Null}else{json!(device)};
      let mut port=self.port();ui.horizontal(|ui|{ui.label("本機 Port");ui.add(egui::DragValue::new(&mut port).range(1024..=65535));});self.cfg["server"]["port"]=json!(port);
     });
     ui.separator();
