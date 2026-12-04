@@ -1,0 +1,57 @@
+//! Single writer for the local JSONC document; retain last validated catalog.
+use crate::catalog::Catalog;
+use std::{fs,io::{Read,Write},path::{Path,PathBuf},sync::Arc};
+const LIMIT:u64=1024*1024;
+fn read(path:&Path)->Result<String,String>{
+ let mut raw=String::new();fs::File::open(path).map_err(|e|e.to_string())?.take(LIMIT+1).read_to_string(&mut raw).map_err(|e|e.to_string())?;
+ if raw.len() as u64>LIMIT{return Err("Events file exceeds 1 MiB".into());}Ok(raw)
+}
+fn sidecar(path:&Path,suffix:&str)->PathBuf{let mut name=path.as_os_str().to_os_string();name.push(suffix);name.into()}
+fn replace(path:&Path,text:&str)->Result<(),String>{
+ let tmp=sidecar(path,&format!(".{}.tmp",uuid::Uuid::new_v4()));
+ let result=(||->std::io::Result<()>{let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;f.write_all(text.as_bytes())?;f.sync_all()?;drop(f);fs::rename(&tmp,path)})();
+ if result.is_err(){let _=fs::remove_file(&tmp);}result.map_err(|e|e.to_string())
+}
+pub struct Store{path:PathBuf,good:Arc<Catalog>,good_text:String,pub error:Option<String>,last_seen:Option<String>}
+impl Store{
+ pub fn open(path:PathBuf)->Result<Self,String>{
+  let (good_text,good,error,last_seen)=match read(&path){
+   Ok(raw)=>match Catalog::parse(&raw){
+    Ok(c)=>(raw.clone(),c,None,Some(raw)),
+    Err(e)=>{let backup=read(&sidecar(&path,".bak"))?;let c=Catalog::parse(&backup)?;(backup,c,Some(e),Some(raw))}
+   },
+   Err(e)=>{let backup=read(&sidecar(&path,".bak"))?;let c=Catalog::parse(&backup)?;(backup,c,Some(e),None)}
+  };
+  Ok(Self{path,good:Arc::new(good),good_text,error,last_seen})
+ }
+ pub fn refresh(&mut self)->Arc<Catalog>{
+  match read(&self.path){
+   Ok(raw) if self.last_seen.as_ref()==Some(&raw)=>{},
+   Ok(raw)=>{self.last_seen=Some(raw.clone());match Catalog::parse(&raw){Ok(c)=>{self.good=Arc::new(c);self.good_text=raw;self.error=None;},Err(e)=>self.error=Some(e)}},
+   Err(e)=>{self.last_seen=None;self.error=Some(e)}
+  }
+  self.good.clone()
+ }
+ pub fn document(&mut self)->serde_json::Value{
+  self.refresh();serde_json::json!({"text":self.last_seen,"last_good":self.good_text,"error":self.error})
+ }
+ pub fn save(&mut self,expected:&str,new:&str)->Result<(),SaveError>{
+  if new.len() as u64>LIMIT{return Err(SaveError::Invalid("Events file exceeds 1 MiB".into()));}
+  let c=Catalog::parse(new).map_err(SaveError::Invalid)?;
+  if read(&self.path).map_err(SaveError::Io)?!=expected{return Err(SaveError::Conflict);}
+  self.refresh();replace(&sidecar(&self.path,".bak"),&self.good_text).map_err(SaveError::Io)?;
+  if read(&self.path).map_err(SaveError::Io)?!=expected{return Err(SaveError::Conflict);}
+  replace(&self.path,new).map_err(SaveError::Io)?;
+  self.good=Arc::new(c);self.good_text=new.into();self.last_seen=Some(new.into());self.error=None;Ok(())
+ }
+}
+pub enum SaveError{Conflict,Invalid(String),Io(String)}
+#[cfg(test)]mod tests{
+ use super::*;
+ #[test]fn keeps_comments_and_last_good(){
+  let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir(&dir).unwrap();let p=dir.join("Events.jsonc");
+  let a="{\"events\":{}}";let b="{// 說明\n\"events\":{}}";fs::write(&p,a).unwrap();let mut s=Store::open(p.clone()).unwrap();
+  assert!(s.save(a,b).is_ok());assert_eq!(read(&p).unwrap(),b);assert_eq!(read(&sidecar(&p,".bak")).unwrap(),a);
+  assert!(matches!(s.save(a,b),Err(SaveError::Conflict)));fs::write(&p,"broken").unwrap();assert!(s.refresh().events.is_empty());assert!(s.error.is_some());assert!(s.save("broken",b).is_ok());assert_eq!(read(&sidecar(&p,".bak")).unwrap(),b);fs::remove_dir_all(dir).unwrap();
+ }
+}
