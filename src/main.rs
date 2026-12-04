@@ -122,12 +122,15 @@ struct Runtime {
     mixer: Mixer,
     journal: Journal,
     pending_cross: Option<PendingCross>,
-    event_bags: HashMap<String,ShuffleBag>,
-    event_cursors: HashMap<String,usize>,
+    pool_state:PoolState,
 }
-struct PendingCross{name:String,file:PathBuf,volume:f64,at:Instant,fade:u64,envelope:Option<Envelope>}
+struct PendingCross{name:String,file:PathBuf,volume:f64,at:Instant,fade:u64,envelope:Option<Envelope>,late_rule:Option<Option<events::Rule>>}
+#[derive(Default,Serialize,Deserialize)]
+struct PoolState{bags:HashMap<String,ShuffleBag>,cursors:HashMap<String,usize>}
+impl PoolState{fn load(p:&Path)->Self{[p.to_path_buf(),background::sibling_path(p,".bak")].iter().find_map(|p|std::fs::read_to_string(p).ok().and_then(|s|serde_json::from_str(&s).ok())).unwrap_or_default()}}
 struct App {
     config: Config,
+    pool_state_path:PathBuf,
     runtime: Mutex<Runtime>,
     updates: watch::Sender<Snapshot>,
     player: Mutex<()>,
@@ -210,7 +213,7 @@ async fn run_inputs(app: Arc<App>) {
 async fn run_mixer(app:Arc<App>){
     let mut tick=tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){let name=p.name.clone();let id=rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);rt.journal.register(&id);if let Some(port)=app.config.server.vima_final_cross_port{tokio::spawn(notify_vima(port,name,p.fade));}}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
+    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){let name=p.name.clone();let id=rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);if let Some(rule)=p.late_rule{rt.mixer.set_late_rule(&id,rule);}rt.journal.register(&id);if let Some(port)=app.config.server.vima_final_cross_port{tokio::spawn(notify_vima(port,name,p.fade));}}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
 }
 async fn notify_vima(port:u16,name:String,fade:u64){
  if let Ok(client)=reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build(){let _=client.post(format!("http://127.0.0.1:{port}/api/level6-final-cross")).json(&json!({"replaced_by":name,"fade_ms":fade})).send().await;}
@@ -251,8 +254,8 @@ async fn event_catalog(State(app):State<Arc<App>>)->Json<Value>{
  let (catalog,err)={let mut guard=app.event_store.lock().await;if let Some(store)=guard.as_mut(){(Some(store.refresh()),store.error.clone())}else{(None,None)}};error=err;
  if let (Some(c),Some(root))=(catalog,&app.config.paths.event_root){
   for (id,d) in &c.events{
-   let count=c.files(id,root).len();if d.enabled&&count>0{names.push(id.clone());}
-   events.push(json!({"id":id,"display_name":d.display_name,"enabled":d.enabled,"channel":d.channel,"folder":d.audio.folder_path,"count":count,"auto_scan":d.audio.auto_scan}));
+   let files=c.files(id,root);let count=files.len();if d.enabled&&count>0{names.push(id.clone());}
+   let labels:Vec<_>=files.iter().filter_map(|p|p.file_name().and_then(|n|n.to_str())).collect();events.push(json!({"id":id,"display_name":d.display_name,"enabled":d.enabled,"channel":d.channel,"folder":d.audio.folder_path,"count":count,"auto_scan":d.audio.auto_scan,"volume":d.audio.volume,"priority":d.priority,"files":labels}));
   }
  }
  names.sort();names.dedup();Json(json!({"names":names,"events":events,"error":error}))
@@ -311,14 +314,17 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
     {
             let Some(root)=app.config.paths.event_root.as_ref() else{return StatusCode::NOT_FOUND.into_response()};
             let mut selected=None;
+            let mut late_rule=None;
             let catalog={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
             if let Some(c)=catalog{
                 if let Some(d)=c.events.get(&name){
                     if !d.enabled||d.channel!=channel{return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"reason":"EVENT_DISABLED_OR_WRONG_CHANNEL"}))).into_response();}
+                    late_rule=Some(d.late_duck.as_ref().filter(|l|l.enabled).map(|l|events::Rule{start:l.start.0 as f64,fade:l.fade.0 as f64,target:l.target_percent/100.0}));
                     let files=c.files(&name,root);
                     let mut rt=app.runtime.lock().await;
-                    let Runtime{event_bags,event_cursors,..}=&mut *rt;
-                    selected=c.sound(&name,&files,event_bags,event_cursors);
+                    let PoolState{bags,cursors}=&mut rt.pool_state;
+                    selected=c.sound(&name,&files,bags,cursors);
+                    if selected.is_some(){if let Err(e)=background::save_state(&rt.pool_state,&app.pool_state_path){eprintln!("event history persistence failed: {e}");}}
                     if selected.is_none(){return (StatusCode::NOT_FOUND,Json(json!({"ok":false,"reason":"EMPTY_SOUND_POOL"}))).into_response();}
                 }
             }
@@ -334,12 +340,13 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
                 let pos=current.as_ref().and_then(|d|rt.journal.position(&d.id));
                 if level6 {if let Some(g)=profiles.grace(current.as_ref().zip(pos).map(|(d,(p,len))|(d.name.as_str(),p,len)),&name){
                     if let Some((d,early))=current.as_ref().zip(g.early_release.as_ref()){rt.mixer.schedule_release(&d.id,early.cut_delay_ms,early.fade_ms);}
-                    rt.pending_cross=Some(PendingCross{name:name.clone(),file,volume:sound.volume,at:Instant::now()+Duration::from_millis(g.cross_start_delay_ms),fade:g.cross_ms,envelope:g.incoming_envelope});
+                    rt.pending_cross=Some(PendingCross{name:name.clone(),file,volume:sound.volume,at:Instant::now()+Duration::from_millis(g.cross_start_delay_ms),fade:g.cross_ms,envelope:g.incoming_envelope,late_rule});
                     return Json(json!({"ok":true,"scheduled":true,"name":name,"grace_window_ms":g.total_grace_ms,"cross_start_ms":g.cross_start_delay_ms,"cross_ms":g.cross_ms,"grace_plan":g})).into_response();
                 }}
-                if let Some((d,(p,_)))=current.as_ref().zip(pos){let plan=profiles.auto(&d.name,&name,p);let id=rt.mixer.handoff(name.clone(),file,sound.volume,plan.cut_delay_ms,plan.fade_ms,plan.incoming_envelope);let command_id=rt.journal.register(&id);app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":true,"name":name,"channel":"main","playback_id":id,"command_id":command_id,"plan":plan})).into_response();}
+                if let Some((d,(p,_)))=current.as_ref().zip(pos){let plan=profiles.auto(&d.name,&name,p);let id=rt.mixer.handoff(name.clone(),file,sound.volume,plan.cut_delay_ms,plan.fade_ms,plan.incoming_envelope);if let Some(rule)=late_rule{rt.mixer.set_late_rule(&id,rule);}let command_id=rt.journal.register(&id);app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":true,"name":name,"channel":"main","playback_id":id,"command_id":command_id,"plan":plan})).into_response();}
             }
             let id=if let Some((cut,fade,envelope))=handoff{rt.mixer.handoff(name,file,sound.volume,cut,fade,envelope)}else{rt.mixer.play(channel,name,file,sound.volume)};
+            if let Some(rule)=late_rule{rt.mixer.set_late_rule(&id,rule);}
             let command_id=rt.journal.register(&id);
             app.sync_events(&mut rt);app.publish(&rt);
             Json(json!({"ok":true,"playback_id":id,"channel":channel,"command_id":command_id})).into_response()
@@ -473,7 +480,9 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
-    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,event_bags:HashMap::new(),event_cursors:HashMap::new()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store)});
+    let pool_state_path=background::sibling_path(&config.paths.shuffle_state,".events.json");
+    let pool_state=PoolState::load(&pool_state_path);
+    let app=Arc::new(App{config,pool_state_path,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store)});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));

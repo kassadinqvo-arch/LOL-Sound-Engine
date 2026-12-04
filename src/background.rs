@@ -74,7 +74,7 @@ impl ShuffleBag {
         save_state(self, path)
     }
 }
-fn save_state<T: Serialize>(state: &T, path: &Path) -> std::io::Result<()> {
+pub(crate) fn save_state<T: Serialize>(state: &T, path: &Path) -> std::io::Result<()> {
         if let Some(p) = path.parent().filter(|p| !p.as_os_str().is_empty()) { std::fs::create_dir_all(p)?; }
         let tmp = sibling_path(path, ".tmp");
         if path == tmp || path == backup_path(path) { return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid shuffle state extension")); }
@@ -92,7 +92,7 @@ fn save_state<T: Serialize>(state: &T, path: &Path) -> std::io::Result<()> {
         Ok(())
 }
 
-fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
+pub(crate) fn sibling_path(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_os_string();
     name.push(suffix);
     PathBuf::from(name)

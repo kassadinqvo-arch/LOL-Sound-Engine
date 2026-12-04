@@ -38,7 +38,7 @@ pub struct DeckView {
     pub seek:Option<(u64,u64)>,
 }
 #[derive(Clone, Copy)]
-struct Rule{start:f64,fade:f64,target:f64}
+pub struct Rule{pub start:f64,pub fade:f64,pub target:f64}
 fn rule(name:&str)->Option<Rule>{
     let (seconds,target)=match name {
         "SOLO_KILL"|"FEMALE_KILL_01"=>(19.0,0.30),
@@ -65,10 +65,11 @@ impl Timeline {
             if self.deferred{self.offset=Some(pos);}
         }
         let origin=self.offset.unwrap_or(r.start);
+        if r.fade<=0.0{return r.target;}
         1.0+(r.target-1.0)*((pos-origin)/r.fade).clamp(0.0,1.0)
     }
 }
-struct Deck{view:DeckView,file:PathBuf,base:f64,pos:f64,timeline:Timeline,envelope:Option<Envelope>}
+struct Deck{view:DeckView,file:PathBuf,base:f64,pos:f64,timeline:Timeline,envelope:Option<Envelope>,late_rule:Option<Rule>}
 struct Retiring{deck:Deck,cut:Instant,finish:Instant,fade_ms:u64}
 #[derive(Default)]
 pub struct Mixer{main:Option<Deck>,exception:Option<Deck>,retiring:Vec<Retiring>,restore:Option<Instant>,release:Option<(String,Instant,u64)>}
@@ -83,9 +84,11 @@ impl Mixer {
     pub fn play(&mut self,channel:Channel,name:String,file:PathBuf,volume:f64)->String{
         self.insert(channel,name,file,volume,None)
     }
+    pub fn set_late_rule(&mut self,id:&str,rule:Option<Rule>){if let Some(d)=self.main.as_mut().filter(|d|d.view.id==id){d.late_rule=rule;d.timeline=Timeline::default();self.refresh(Instant::now(),0);}}
     fn insert(&mut self,channel:Channel,name:String,file:PathBuf,volume:f64,envelope:Option<Envelope>)->String{
         let id=uuid::Uuid::new_v4().to_string();
-        let deck=Deck{view:DeckView{id:id.clone(),name,channel,gain:volume,fade_ms:0,retiring:false,paused:false,seek:None},file,base:volume,pos:0.0,timeline:Timeline::default(),envelope};
+        let name_for_rule=name.clone();
+        let deck=Deck{view:DeckView{id:id.clone(),name,channel,gain:volume,fade_ms:0,retiring:false,paused:false,seek:None},file,base:volume,pos:0.0,timeline:Timeline::default(),envelope,late_rule:rule(&name_for_rule)};
         match channel{
             Channel::Main=>{self.main=Some(deck);self.refresh(Instant::now(),0);}
             Channel::Exception=>{self.exception=Some(deck);self.restore=None;self.refresh(Instant::now(),0);}
@@ -117,7 +120,7 @@ impl Mixer {
         if restoring.is_some_and(|p|p>=1.0){self.restore=None;}
         if let Some(d)=&mut self.main{
             let blocked=exception||self.restore.is_some();
-            let timeline=rule(&d.view.name).map_or(1.0,|r|d.timeline.ratio(r,d.pos,blocked));
+            let timeline=d.late_rule.map_or(1.0,|r|d.timeline.ratio(r,d.pos,blocked));
             let ratio=if exception{0.7}else if let Some(p)=restoring.filter(|p|*p<1.0){0.7+(timeline-0.7)*p}else{timeline};
             let safe=d.envelope.map_or(1.0,|e|e.gain(d.pos));
             let next=(d.base*ratio*safe).clamp(0.0,1.0);
@@ -188,6 +191,11 @@ mod tests{
         let now=Instant::now();m.terminal(&new);assert!(m.busy());
         m.tick(now+Duration::from_millis(1100));close(m.views()[0].gain,0.0);assert!(m.file(&old).is_some());
         m.tick(now+Duration::from_millis(2200));assert!(!m.busy());
+    }
+    #[test]fn configured_late_rule_overrides_legacy(){
+        let mut m=Mixer::default();let id=m.play(Channel::Main,"SOLO_KILL".into(),"a.mp3".into(),1.0);
+        m.set_late_rule(&id,Some(Rule{start:100.0,fade:100.0,target:0.2}));m.position(&id,200.0);close(m.views()[0].gain,0.2);
+        m.set_late_rule(&id,None);close(m.views()[0].gain,1.0);
     }
     #[test]fn safe_zone_envelope(){
         let e=Envelope{voice_start_ms:1000,start_gain_pct:8.0,pre_voice_gain_pct:80.0,final_ramp_ms:100};

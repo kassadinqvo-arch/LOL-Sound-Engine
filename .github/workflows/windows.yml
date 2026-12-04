@@ -22,13 +22,11 @@ jobs:
         with:
           node-version: "22"
       - name: Install browser test dependency
-        run: npm install --no-save --ignore-scripts playwright@1.56.1
+        run: npm install --no-save --ignore-scripts playwright@1.56.1 lamejs@1.2.1
       - name: Install Chromium
         run: npx playwright install chromium
       - name: Browser playback regression
         run: node --test tests/player.test.cjs
-      - name: Verify MP3 fixture encoder
-        run: ffmpeg -version
       - name: Rust HTTP WebSocket and MP3 integration
         run: node --test tests/engine.test.cjs
       - uses: actions/setup-python@v5

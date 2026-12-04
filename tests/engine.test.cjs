@@ -4,7 +4,9 @@ const fs=require('node:fs/promises');
 const os=require('node:os');
 const path=require('node:path');
 const http=require('node:http');
-const {spawn,execFileSync}=require('node:child_process');
+const {spawn}=require('node:child_process');
+const vm=require('node:vm');
+const fsSync=require('node:fs');
 const {chromium}=require('playwright');
 const sleep=ms=>new Promise(r=>setTimeout(r,ms));
 async function eventually(fn,ms=15000){
@@ -22,9 +24,17 @@ test('real Rust server, MP3 playback, range, reconnect and lifecycle',{timeout:9
  let available=true,childError;
  try{
   await fs.mkdir(music);
-  for(const name of ['test one.mp3','test two.MP3']){
-   execFileSync('ffmpeg',['-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','20','-c:a','libmp3lame','-f','mp3',path.join(music,name)],{stdio:'inherit'});
+  // Pinned pure JS encoder; no reliance on runner FFmpeg or external fixture files.
+  const sandbox={};vm.createContext(sandbox);
+  vm.runInContext(fsSync.readFileSync(require.resolve('lamejs/lame.min.js'),'utf8'),sandbox);
+  const encoder=new sandbox.lamejs.Mp3Encoder(1,44100,64),chunks=[];
+  for(let offset=0;offset<44100*30;offset+=1152){
+   const samples=new Int16Array(Math.min(1152,44100*30-offset));
+   for(let i=0;i<samples.length;i++)samples[i]=Math.round(3000*Math.sin(2*Math.PI*440*(offset+i)/44100));
+   const encoded=encoder.encodeBuffer(samples);if(encoded.length)chunks.push(Buffer.from(encoded));
   }
+  chunks.push(Buffer.from(encoder.flush()));const mp3=Buffer.concat(chunks);
+  for(const name of ['test one.mp3','test two.MP3'])await fs.writeFile(path.join(music,name),mp3);
   await fs.writeFile(cfg,'MusicVolume=0.6\n');
   api=http.createServer((req,res)=>{
    if(req.url!='/api/status'||!available){res.statusCode=503;res.end();return;}
