@@ -1,7 +1,7 @@
 //! Native Windows first-run launcher. The same EXE runs the isolated engine worker.
 use eframe::egui;
 use serde_json::{Value,json};
-use std::{path::PathBuf,process::{Child,Command},time::Duration,io::Write,sync::mpsc};
+use std::{path::PathBuf,process::{Child,Command,Stdio},time::{Duration,Instant},io::Write,sync::mpsc};
 use tray_icon::{TrayIcon,TrayIconBuilder,Icon,menu::{Menu,MenuItem,MenuEvent}};
 #[derive(Clone,Copy)]enum TrayAction{Show,Web,Stop,Exit}
 #[derive(Clone,Copy,PartialEq)]enum Page{Overview,Paths,Source,Output,Appearance,Advanced}
@@ -25,7 +25,7 @@ impl Palette {
   Preset::Solid=>{p.radius=9;p.card=if light{rgb(255,255,255)}else{rgb(30,42,59)};},
   Preset::Glass=>{p.radius=18;p.card=if light{egui::Color32::from_rgba_unmultiplied(255,255,255,195)}else{egui::Color32::from_rgba_unmultiplied(29,46,70,186)};p.line=if light{rgb(192,210,235)}else{rgb(76,99,133)};},
   Preset::Minimal=>{p.radius=5;p.card=p.bg;p.side=p.bg;p.field=if light{rgb(232,236,242)}else{rgb(21,29,40)};},
-  Preset::Hextech=>{p.radius=6;p.bg=rgb(9,17,27);p.side=rgb(14,25,36);p.card=rgb(17,32,45);p.field=rgb(11,24,34);p.line=rgb(112,91,53);p.text=rgb(239,231,209);p.muted=rgb(164,177,184);p.accent=rgb(76,210,225);p.selected=rgb(25,58,68);p.light=false;}
+  Preset::Hextech=>{p.radius=14;p.bg=rgb(10,17,25);p.side=rgb(14,25,36);p.card=rgb(17,32,45);p.field=rgb(11,24,34);p.line=rgb(39,59,69);p.text=rgb(239,231,209);p.muted=rgb(164,177,184);p.accent=rgb(76,210,225);p.selected=rgb(25,58,68);p.light=false;}
  }
  p
  }
@@ -38,7 +38,7 @@ impl Palette {
   s.visuals.widgets.hovered.weak_bg_fill=self.selected;s.visuals.widgets.hovered.bg_fill=self.selected;s.visuals.widgets.hovered.bg_stroke=egui::Stroke::new(1.,self.accent);
   s.visuals.widgets.active.bg_fill=self.selected;s.visuals.widgets.active.weak_bg_fill=self.selected;
   s.visuals.widgets.noninteractive.bg_stroke=egui::Stroke::new(1.,self.line);
-  s.spacing.item_spacing=egui::vec2(12.,12.);s.spacing.button_padding=egui::vec2(16.,10.);s.spacing.interact_size=egui::vec2(42.,36.);s.spacing.slider_width=220.;s.spacing.text_edit_width=350.;s.spacing.indent=20.;
+  s.spacing.item_spacing=egui::vec2(10.,9.);s.spacing.button_padding=egui::vec2(14.,7.);s.spacing.interact_size=egui::vec2(38.,32.);s.spacing.slider_width=220.;s.spacing.text_edit_width=350.;s.spacing.indent=20.;
   s.text_styles.insert(egui::TextStyle::Body,egui::FontId::proportional(15.));s.text_styles.insert(egui::TextStyle::Button,egui::FontId::proportional(14.));s.text_styles.insert(egui::TextStyle::Small,egui::FontId::proportional(12.));s.text_styles.insert(egui::TextStyle::Heading,egui::FontId::proportional(25.));
   ctx.set_style(s);
  }
@@ -47,7 +47,7 @@ impl Palette {
 fn muted(ui:&mut egui::Ui,p:Palette,text:impl Into<String>){ui.label(egui::RichText::new(text.into()).size(13.).color(p.muted));}
 fn heading(ui:&mut egui::Ui,p:Palette,title:&str,description:&str){ui.label(egui::RichText::new(title).size(28.).strong().color(p.text));muted(ui,p,description);ui.add_space(7.);}
 fn section(ui:&mut egui::Ui,p:Palette,title:&str,description:&str,body:impl FnOnce(&mut egui::Ui)){
- p.surface(p.card,18).show(ui,|ui|{ui.set_min_width(ui.available_width());ui.label(egui::RichText::new(title).size(17.).strong());if !description.is_empty(){muted(ui,p,description);}ui.add_space(4.);body(ui);});ui.add_space(3.);
+ p.surface(p.card,12).show(ui,|ui|{ui.set_min_width(ui.available_width());ui.label(egui::RichText::new(title).size(17.).strong());if !description.is_empty(){muted(ui,p,description);}ui.add_space(4.);body(ui);});ui.add_space(3.);
 }
 #[derive(Clone,Copy)]enum ActionStyle{Primary,Secondary,Ghost,Danger}
 fn action(ui:&mut egui::Ui,p:Palette,label:&str,enabled:bool,kind:ActionStyle)->egui::Response{
@@ -63,7 +63,7 @@ fn action(ui:&mut egui::Ui,p:Palette,label:&str,enabled:bool,kind:ActionStyle)->
    v.bg_fill=color;v.weak_bg_fill=color;v.fg_stroke=egui::Stroke::new(1.,ink);v.bg_stroke=egui::Stroke::new(1.,border);v.corner_radius=egui::CornerRadius::same(p.radius.min(13));
   }
   s.visuals.widgets.hovered.bg_stroke=egui::Stroke::new(1.,p.accent);s.visuals.widgets.active.bg_stroke=egui::Stroke::new(1.5,p.accent);
-  ui.add_enabled(enabled,egui::Button::new(egui::RichText::new(label).strong().color(ink)).min_size(egui::vec2(110.,40.)))
+  ui.add_enabled(enabled,egui::Button::new(egui::RichText::new(label).strong().color(ink)).min_size(egui::vec2(90.,34.)))
  }).inner
 }
 fn primary(ui:&mut egui::Ui,p:Palette,label:&str,enabled:bool)->egui::Response{action(ui,p,label,enabled,ActionStyle::Primary)}
@@ -118,8 +118,11 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let (tx,rx)=mpsc::channel();
  let light=cfg["launcher"]["theme"].as_str()==Some("light");
  let preset=Preset::read(&cfg["launcher"]["style"]);
- let mut app=Launcher{root,path,cfg,light,preset,master:None,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
- eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
+ let custom_title=cfg["launcher"]["custom_title"].as_bool().unwrap_or(true);
+ let (probe_tx,probe_rx)=mpsc::channel();
+ let event_root=PathBuf::from(string(&cfg["paths"]["event_root"]));if !event_root.as_os_str().is_empty()&&event_root.is_relative(){cfg["paths"]["event_root"]=json!(root.join(event_root));}
+ let mut app=Launcher{root,path,cfg,light,preset,custom_title,master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
+ eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_decorations(!custom_title).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
 }
 fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>)->Result<TrayIcon,Box<dyn std::error::Error>>{
  let menu=Menu::new();let show=MenuItem::new("開啟主視窗",true,None);let web=MenuItem::new("開啟網頁管理面板",true,None);let stop=MenuItem::new("停止音效引擎",true,None);let exit=MenuItem::new("完全退出",true,None);
@@ -132,7 +135,8 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>)->Result<TrayIcon,Box
  }));
  Ok(tray)
 }
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,master:Option<f64>,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 fn string(v:&Value)->String{v.as_str().unwrap_or("").to_owned()}
 impl Launcher{
  fn port(&self)->u16{self.cfg["server"]["port"].as_u64().and_then(|n|u16::try_from(n).ok()).unwrap_or(18787)}
@@ -150,15 +154,44 @@ impl Launcher{
   if let Ok(v)=self.api("/api/source",None){if v["source"].is_object(){self.cfg["source"]=v["source"].clone();}}
   if let Ok(v)=self.api("/api/output",None){self.cfg["output"]=json!({"obs":v["obs"],"native":v["native"],"device":v["device"]});}
  }
- fn open_web(&self){if self.child.is_some(){let _=Command::new("explorer.exe").arg(format!("{}/",self.origin())).spawn();}}
+ fn launch_browser(&mut self){match Command::new("explorer.exe").arg(format!("{}/",self.origin())).spawn(){Ok(_)=>self.status="已開啟網頁管理面板".into(),Err(e)=>self.status=format!("無法開啟瀏覽器：{e}")}}
+ fn open_web(&mut self){
+  if self.ready&&self.owns_engine(){self.launch_browser();return;}
+  if self.child.is_none(){if let Err(e)=self.start(){self.status=format!("無法啟動引擎：{e}");return;}}
+  self.open_when_ready=true;self.next_probe=Instant::now();self.status="等待本機服務就緒後開啟網頁…".into();
+ }
+ fn probe(&mut self,ctx:&egui::Context){
+  while let Ok(p)=self.probe_rx.try_recv(){self.probe_busy=false;if self.child.as_ref().map(Child::id)!=Some(p.pid){continue;}
+   self.ready=p.ready;if p.ready{self.snapshot=p.snapshot;if !self.master_dirty{self.master=p.master.or(self.master);}if self.open_when_ready{self.open_when_ready=false;self.launch_browser();}}
+  }
+  if self.child.is_none(){self.ready=false;return;}
+  if self.open_when_ready&&self.started_at.is_some_and(|t|t.elapsed()>Duration::from_secs(15))&&!self.ready{self.open_when_ready=false;self.status="本機服務未就緒，請查看 Data/engine.log".into();}
+  if self.probe_busy||Instant::now()<self.next_probe{return;}
+  let Some(pid)=self.child.as_ref().map(Child::id)else{return;};
+  self.next_probe=Instant::now()+Duration::from_millis(1500);self.probe_busy=true;
+  let tx=self.probe_tx.clone();let client=self.client.clone();let origin=self.origin();let ctx=ctx.clone();
+  std::thread::spawn(move||{
+   let get=|path:&str|client.get(format!("{origin}{path}")).send().ok().and_then(|r|r.error_for_status().ok()).and_then(|r|r.json::<Value>().ok());
+   let ready=get("/api/health").is_some_and(|v|v["engine"]=="lol-sound-engine"&&v["pid"].as_u64()==Some(pid as u64));
+   let snapshot=if ready{get("/api/background-preview").unwrap_or(Value::Null)}else{Value::Null};
+   let master=if ready{get("/api/volumes").and_then(|v|v["master"].as_f64())}else{None};
+   let _=tx.send(Probe{pid,ready,snapshot,master});ctx.request_repaint();
+  });
+ }
+ fn failure_text(&self)->String{
+  let path=self.root.join("Data").join("engine.log");
+  let tail=std::fs::read_to_string(&path).ok().and_then(|s|s.lines().rev().find(|l|!l.trim().is_empty()).map(|l|l.chars().take(350).collect::<String>()));
+  match tail{Some(s)=>format!("引擎已退出：{s}"),None=>"引擎已退出，請查看 Data/engine.log".into()}
+ }
  fn save_ui(&mut self)->Result<(),String>{
   self.cfg["launcher"]["theme"]=json!(if self.light{"light"}else{"dark"});
   self.cfg["launcher"]["style"]=json!(self.preset.key());
+  self.cfg["launcher"]["custom_title"]=json!(self.custom_title);
   self.cfg["launcher"]["close_to_tray"]=json!(self.close_to_tray);
   crate::background::save_state(&self.cfg,&self.path).map_err(|e|e.to_string())
  }
  fn stop(&mut self){
-  self.sync_live();self.master=None;
+  self.sync_live();self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.snapshot=Value::Null;
   let owned=self.owns_engine();
   if let Some(mut child)=self.child.take(){
    if child.try_wait().ok().flatten().is_none(){
@@ -188,16 +221,76 @@ impl Launcher{
   if self.cfg["source"].is_null(){self.cfg["source"]=json!({"mode":"official","manager_file":null,"fallback_official":true,"riot_certificate":null});}
   self.cfg["launcher"]["theme"]=json!(if self.light{"light"}else{"dark"});
   self.cfg["launcher"]["style"]=json!(self.preset.key());
+  self.cfg["launcher"]["custom_title"]=json!(self.custom_title);
   self.cfg["launcher"]["close_to_tray"]=json!(self.close_to_tray);
   crate::background::save_state(&self.cfg,&self.path)?;
   // The persisted output state is authoritative; explicitly apply the user's launcher settings.
   crate::background::save_state(&self.cfg["output"],&crate::background::sibling_path(&shuffle,".output.json"))?;
   crate::background::save_state(&self.cfg["source"],&crate::background::sibling_path(&shuffle,".source.json"))?;
-  self.child=Some(Command::new(std::env::current_exe()?).arg("--config").arg(&self.path).spawn()?);
+  crate::Config::load(&self.path)?;
+  let log=std::fs::File::create(self.root.join("Data").join("engine.log"))?;
+  self.child=Some(Command::new(std::env::current_exe()?).arg("--config").arg(&self.path).stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn()?);
+  self.ready=false;self.master_dirty=false;self.started_at=Some(Instant::now());self.next_probe=Instant::now();
   Ok(())
  }
 }
 impl Drop for Launcher{fn drop(&mut self){self.stop();}}
+fn nav_icon(painter:&egui::Painter,r:egui::Rect,page:Page,color:egui::Color32){
+ let s=egui::Stroke::new(1.65,color);let c=r.center();let pt=|x:f32,y:f32|egui::pos2(c.x+x,c.y+y);
+ let line=|a:(f32,f32),b:(f32,f32)|{painter.line_segment([pt(a.0,a.1),pt(b.0,b.1)],s);};
+ let rect=|x:f32,y:f32,w:f32,h:f32|{painter.rect_stroke(egui::Rect::from_min_size(pt(x,y),egui::vec2(w,h)),egui::CornerRadius::same(2),s,egui::StrokeKind::Inside);};
+ match page{
+ Page::Overview=>{for (x,y) in [(-8.,-8.),(1.,-8.),(-8.,1.),(1.,1.)]{rect(x,y,7.,7.);}},
+ Page::Paths=>{painter.add(egui::Shape::line(vec![pt(-8.,6.),pt(-8.,-6.),pt(-2.,-6.),pt(0.,-3.),pt(8.,-3.),pt(8.,6.),pt(-8.,6.)],s));},
+ Page::Source=>{painter.circle_stroke(pt(-5.,0.),3.,s);painter.circle_stroke(pt(5.,0.),3.,s);line((-2.,0.),(2.,0.));line((-5.,-6.),(-5.,-3.));line((5.,3.),(5.,6.));},
+ Page::Output=>{painter.add(egui::Shape::line(vec![pt(-8.,-3.),pt(-4.,-3.),pt(1.,-7.),pt(1.,7.),pt(-4.,3.),pt(-8.,3.),pt(-8.,-3.)],s));painter.add(egui::Shape::line(vec![pt(4.,-5.),pt(7.,-2.),pt(7.,2.),pt(4.,5.)],s));},
+ Page::Appearance=>{painter.circle_stroke(c,7.,s);painter.circle_filled(pt(-2.,-2.),1.3,color);painter.circle_filled(pt(3.,-1.),1.3,color);painter.circle_filled(pt(0.,3.),1.3,color);},
+ Page::Advanced=>{for y in [-5.,0.,5.]{line((-8.,y),(8.,y));painter.circle_filled(pt(if y==0.{3.}else{-3.},y),2.3,color);}}
+ }
+}
+fn navigation(ui:&mut egui::Ui,p:Palette,page:Page,label:&str,active:bool)->bool{
+ let (r,res)=ui.allocate_exact_size(egui::vec2(ui.available_width(),39.),egui::Sense::click());
+ let f=ui.ctx().animate_bool(res.id,active||res.hovered());
+ if f>0.{ui.painter().rect_filled(r,egui::CornerRadius::same(9),p.selected.gamma_multiply(f));}
+ if active{ui.painter().rect_filled(egui::Rect::from_min_size(egui::pos2(r.left()+2.,r.top()+9.),egui::vec2(3.,21.)),egui::CornerRadius::same(2),p.accent);}
+ let color=if active{p.accent}else{p.text};
+ nav_icon(ui.painter(),egui::Rect::from_center_size(egui::pos2(r.left()+23.,r.center().y),egui::vec2(19.,19.)),page,color);
+ ui.painter().text(egui::pos2(r.left()+43.,r.center().y),egui::Align2::LEFT_CENTER,label,egui::FontId::proportional(14.),color);
+ if res.has_focus(){ui.painter().rect_stroke(r,egui::CornerRadius::same(9),egui::Stroke::new(1.,p.accent),egui::StrokeKind::Inside);}
+ res.clicked()
+}
+fn title_bar(ctx:&egui::Context,p:Palette){
+ egui::TopBottomPanel::top("custom_title").exact_height(38.).frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::symmetric(10,2))).show(ctx,|ui|{
+  let r=ui.max_rect();let max=ctx.input(|i|i.viewport().maximized.unwrap_or(false));
+  let drag=egui::Rect::from_min_max(r.min,egui::pos2((r.right()-140.).max(r.left()),r.bottom()));
+  let res=ui.interact(drag,egui::Id::new("title_drag"),egui::Sense::click_and_drag());
+  if res.double_clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!max));}else if res.drag_started(){ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);}
+  ui.painter().text(egui::pos2(r.left()+7.,r.center().y),egui::Align2::LEFT_CENTER,"LOL Sound Engine",egui::FontId::proportional(12.),p.muted);
+  for (i,label) in ["最小化","最大化 / 還原","關閉"].iter().enumerate(){
+   let rr=egui::Rect::from_min_size(egui::pos2(r.right()-132.+44.*i as f32,r.top()),egui::vec2(42.,r.height()));
+   let b=ui.interact(rr,egui::Id::new(("caption",i)),egui::Sense::click()).on_hover_text(*label);
+   if b.hovered(){ui.painter().rect_filled(rr,egui::CornerRadius::same(6),if i==2{rgb(164,49,65)}else{p.selected});}
+   let c=rr.center();let s=egui::Stroke::new(1.4,p.text);let point=|x:f32,y:f32|c+egui::vec2(x,y);
+   match i{0=>{ui.painter().line_segment([point(-5.,1.),point(5.,1.)],s);},1=>{ui.painter().rect_stroke(egui::Rect::from_center_size(c,egui::vec2(10.,9.)),egui::CornerRadius::same(0),s,egui::StrokeKind::Inside);},_=>{ui.painter().line_segment([point(-5.,-5.),point(5.,5.)],s);ui.painter().line_segment([point(5.,-5.),point(-5.,5.)],s);}}
+   if b.clicked(){ctx.send_viewport_cmd(match i{0=>egui::ViewportCommand::Minimized(true),1=>egui::ViewportCommand::Maximized(!max),_=>egui::ViewportCommand::Close});}
+  }
+ });
+}
+fn resize_edges(ctx:&egui::Context){
+ use egui::viewport::ResizeDirection as D;
+ if ctx.input(|i|i.viewport().maximized.unwrap_or(false)){return;}
+ let r=ctx.screen_rect();let n=5.;let c=11.;
+ let edge=ctx.input(|i|i.pointer.hover_pos()).and_then(|p|{
+  let l=p.x<=r.left()+n;let t=p.y<=r.top()+n;let rr=p.x>=r.right()-n;let b=p.y>=r.bottom()-n;
+  if (l||p.x<r.left()+c)&&(t||p.y<r.top()+c)&&(l||t){Some((D::NorthWest,egui::CursorIcon::ResizeNwSe))}
+  else if (rr||p.x>r.right()-c)&&(t||p.y<r.top()+c)&&(rr||t){Some((D::NorthEast,egui::CursorIcon::ResizeNeSw))}
+  else if (l||p.x<r.left()+c)&&(b||p.y>r.bottom()-c)&&(l||b){Some((D::SouthWest,egui::CursorIcon::ResizeNeSw))}
+  else if (rr||p.x>r.right()-c)&&(b||p.y>r.bottom()-c)&&(rr||b){Some((D::SouthEast,egui::CursorIcon::ResizeNwSe))}
+  else if l{Some((D::West,egui::CursorIcon::ResizeHorizontal))}else if rr{Some((D::East,egui::CursorIcon::ResizeHorizontal))}else if t{Some((D::North,egui::CursorIcon::ResizeVertical))}else if b{Some((D::South,egui::CursorIcon::ResizeVertical))}else{None}
+ });
+ if let Some((direction,cursor))=edge{ctx.set_cursor_icon(cursor);if ctx.input(|i|i.pointer.primary_pressed()){ctx.send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));}}
+}
+
 impl eframe::App for Launcher{
  fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
   while let Ok(action)=self.tray_rx.try_recv(){match action{
@@ -206,47 +299,52 @@ impl eframe::App for Launcher{
    TrayAction::Exit=>{self.exit_requested=true;self.stop();ctx.send_viewport_cmd(egui::ViewportCommand::Close);}
   }}
   if ctx.input(|i|i.viewport().close_requested())&&!self.exit_requested&&self.close_to_tray&&self.tray.is_some(){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));return;}
-  if self.child.as_mut().is_some_and(|c|c.try_wait().ok().flatten().is_some()){self.child=None;self.master=None;self.status="引擎已停止或啟動失敗。".into();}
-  ctx.request_repaint_after(Duration::from_millis(500));
+  if self.child.as_mut().is_some_and(|c|c.try_wait().ok().flatten().is_some()){self.child=None;self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.status=self.failure_text();}
+  self.probe(ctx);
+  ctx.request_repaint_after(Duration::from_millis(350));
   let p=Palette::new(self.light,self.preset);
-  egui::SidePanel::left("navigation").exact_width(224.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
+  if self.custom_title{title_bar(ctx,p);}
+  egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
-   for (page,tag,name) in [(Page::Overview,"01","總覽"),(Page::Paths,"02","音效資源"),(Page::Source,"03","事件來源"),(Page::Output,"04","音訊輸出"),(Page::Appearance,"05","外觀設定"),(Page::Advanced,"06","進階設定")]{
-    let active=self.page==page;
-    let button=egui::Button::new(egui::RichText::new(format!("{tag}   {name}")).size(15.).color(if active{p.accent}else{p.text})).fill(if active{p.selected}else{egui::Color32::TRANSPARENT}).stroke(egui::Stroke::NONE).min_size(egui::vec2(ui.available_width(),43.));
-    if ui.add(button).clicked(){self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}
-   }
-   ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v0.1.0  /  開發預覽");ui.separator();let running=self.child.is_some();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if running{rgb(57,190,139)}else{p.muted});ui.label(if running{"引擎程序已啟動"}else{"引擎未啟動"});});});
+   for (page,name) in [(Page::Overview,"總覽"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
+   ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v0.1.0  /  開發預覽");ui.separator();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{"服務已就緒"}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
   });
   egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(22,12))).show(ctx,|ui|{
    ui.horizontal_wrapped(|ui|{
     if primary(ui,p,"啟動引擎",self.child.is_none()).clicked(){self.status=match self.start(){Ok(())=>"引擎程序已啟動，請檢查連線。".into(),Err(e)=>e.to_string()};}
     if action(ui,p,"停止引擎",self.child.is_some(),ActionStyle::Danger).clicked(){self.stop();self.status="引擎已停止".into();}
-    if action(ui,p,"開啟網頁管理面板",self.child.is_some(),ActionStyle::Secondary).clicked(){self.open_web();}
+    if action(ui,p,"開啟網頁管理面板",true,ActionStyle::Secondary).clicked(){self.open_web();}
    });muted(ui,p,&self.status);
   });
-  egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(25))).show(ctx,|ui|{
+  egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(18))).show(ctx,|ui|{
    backdrop(ui,p);
-   egui::ScrollArea::vertical().auto_shrink([false,false]).show(ui,|ui|{
+   egui::ScrollArea::vertical().id_salt(("page",self.page as u8)).auto_shrink([false,false]).show(ui,|ui|{
     let running=self.child.is_some();
     match self.page{
      Page::Overview=>{
-      heading(ui,p,"總覽","管理遊戲事件、音效播放及本機服務。");
-      section(ui,p,"音效引擎","Windows 原生音訊 · OBS Browser Source",|ui|{
-       ui.horizontal(|ui|{ui.vertical(|ui|{ui.label(egui::RichText::new(if running{"引擎程序已啟動"}else{"尚未啟動"}).size(25.).strong().color(if running{p.accent}else{p.text}));muted(ui,p,if running{"使用下方檢查按鈕確認服務是否就緒。"}else{"先設定音效總目錄，再啟動引擎。"});});});
-       let (rect,_)=ui.allocate_exact_size(egui::vec2(ui.available_width(),31.),egui::Sense::hover());
-       for i in 0..46{let x=rect.left()+rect.width()*(i as f32+0.5)/46.;let h=5.+((i as f32*1.7).sin()*(i as f32*0.23).cos()).abs()*23.;ui.painter().line_segment([egui::pos2(x,rect.center().y-h/2.),egui::pos2(x,rect.center().y+h/2.)],egui::Stroke::new(2.5,if running{p.accent}else{p.line}));}
-       if ui.add_enabled(running,egui::Button::new("檢查引擎連線")).clicked(){self.status=if self.owns_engine(){"引擎已就緒".into()}else{"引擎尚未就緒".into()};}
+      heading(ui,p,"總覽","音效引擎與播放狀態");
+      p.surface(p.card,14).show(ui,|ui|{
+       ui.set_min_width(ui.available_width());ui.horizontal(|ui|{
+        let (r,_)=ui.allocate_exact_size(egui::vec2(43.,43.),egui::Sense::hover());ui.painter().rect_filled(r,egui::CornerRadius::same(13),p.selected);nav_icon(ui.painter(),r,Page::Output,p.accent);
+        ui.vertical(|ui|{muted(ui,p,"ENGINE STATUS");ui.label(egui::RichText::new(if self.ready{"引擎運行中"}else if running{"正在啟動"}else{"引擎已停止"}).size(22.).strong().color(if self.ready{p.accent}else{p.text}));});
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{let label=if self.ready{"已連線"}else if running{"等待服務"}else{"離線"};ui.label(egui::RichText::new(label).size(12.).color(if self.ready{rgb(70,194,143)}else{p.muted}));});
+       });
+       let names=self.snapshot["event_decks"].as_array().map(|a|a.iter().filter_map(|d|d["name"].as_str()).collect::<Vec<_>>().join(" · ")).unwrap_or_default();
+       let msg=if !self.ready{"啟動後可直接管理音效，不必手動重新整理網頁。".to_owned()}else if !names.is_empty(){format!("播放中：{names}")}else if let Some(t)=self.snapshot["track_name"].as_str(){format!("背景音樂：{t}")}else{"尚無播放中的音效".to_owned()};muted(ui,p,msg);
       });
       ui.columns(2,|cols|{
-       section(&mut cols[0],p,"事件來源","目前設定",|ui|{ui.label(egui::RichText::new(if self.cfg["source"]["mode"]=="custom"{"作者自訂 API"}else{"LOL 官方 API"}).size(19.).strong());if ui.button("調整來源").clicked(){self.page=Page::Source;self.sync_live();}});
-       section(&mut cols[1],p,"音訊輸出","目前設定",|ui|{let obs=self.cfg["output"]["obs"].as_bool().unwrap_or(false);let native=self.cfg["output"]["native"].as_bool().unwrap_or(true);ui.label(egui::RichText::new(match (obs,native){(true,true)=>"OBS + 原生",(true,false)=>"OBS",(false,true)=>"Windows 原生",_=>"已停用"}).size(19.).strong());if ui.button("調整輸出").clicked(){self.page=Page::Output;self.sync_live();}});
+       section(&mut cols[0],p,"事件來源","",|ui|{ui.label(egui::RichText::new(if self.cfg["source"]["mode"]=="custom"{"作者自訂 API"}else{"LOL 官方 API"}).size(18.).strong());muted(ui,p,if self.snapshot["api_connected"]==true&&self.ready{"遊戲 API 已連線"}else{"等待遊戲"});if action(ui,p,"調整來源",true,ActionStyle::Ghost).clicked(){self.page=Page::Source;self.sync_live();}});
+       section(&mut cols[1],p,"音訊輸出","",|ui|{let obs=self.cfg["output"]["obs"].as_bool().unwrap_or(false);let native=self.cfg["output"]["native"].as_bool().unwrap_or(true);ui.label(egui::RichText::new(match (obs,native){(true,true)=>"OBS + 原生",(true,false)=>"OBS",(false,true)=>"Windows 原生",_=>"已停用"}).size(18.).strong());muted(ui,p,"目前設定");if action(ui,p,"調整輸出",true,ActionStyle::Ghost).clicked(){self.page=Page::Output;self.sync_live();}});
       });
-      section(ui,p,"總音量","由中央音效引擎統一套用，與網頁共用。",|ui|{
-       if ui.add_enabled(running,egui::Button::new("讀取目前音量")).clicked(){match self.api("/api/volumes",None){Ok(v)=>self.master=v["master"].as_f64(),Err(e)=>self.status=e}}
-       if let Some(mut volume)=self.master{let res=ui.add_enabled(running,egui::Slider::new(&mut volume,0.0..=100.0).step_by(1.).suffix("%"));if res.changed(){self.master=Some(volume);}if ui.add_enabled(running,egui::Button::new("套用音量")).clicked(){self.status=match self.api("/api/volumes",Some(&json!({"scope":"master","volume":volume}))){Ok(_)=>"音量已套用並保存".into(),Err(e)=>e};}}
+      section(ui,p,"總音量","",|ui|{
+       ui.horizontal_wrapped(|ui|{
+        if let Some(mut volume)=self.master{
+         let res=ui.add_enabled(self.ready,egui::Slider::new(&mut volume,0.0..=100.0).step_by(1.).suffix("%"));if res.changed(){self.master=Some(volume);self.master_dirty=true;}
+         if action(ui,p,"套用",self.ready&&self.master_dirty,ActionStyle::Primary).clicked()||res.drag_stopped(){if self.master_dirty&&self.ready{match self.api("/api/volumes",Some(&json!({"scope":"master","volume":volume}))){Ok(_)=>{self.master_dirty=false;self.status="音量已套用並保存".into();},Err(e)=>self.status=e}}}
+        }else{muted(ui,p,"引擎就緒後自動讀取音量");}
+       });
       });
-      section(ui,p,"OBS 播放網址","本機限定，無需 OBS WebSocket 密碼。",|ui|{let url=format!("{}/player",self.origin());ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(&url).monospace().color(p.accent));if action(ui,p,"複製網址",true,ActionStyle::Ghost).clicked(){ctx.copy_text(url);self.status="已複製 OBS 網址".into();}});});
+      section(ui,p,"OBS 播放網址","",|ui|{let url=format!("{}/player",self.origin());ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(&url).monospace().color(p.accent).size(12.));if action(ui,p,"複製",true,ActionStyle::Ghost).clicked(){ctx.copy_text(url);self.status=if self.ready{"已複製 OBS 網址".into()}else{"已複製；引擎啟動後網址才可使用".into()};}});});
      },
      Page::Paths=>{
       heading(ui,p,"音效資源","選擇總目錄，讓引擎管理事件與背景音樂資料夾。");
@@ -282,6 +380,7 @@ impl eframe::App for Launcher{
      },
      Page::Appearance=>{
       heading(ui,p,"外觀設定","選擇適合自己的介面風格。");
+      section(ui,p,"視窗標題列","自訂標題列與主題一致；可切回 Windows 原生標題列。",|ui|{if toggle(ui,p,&mut self.custom_title,"使用自訂標題列").changed(){ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!self.custom_title));}});
       section(ui,p,"主題","EXE 主題會保存於本機 Settings.jsonc。",|ui|{
        let before=self.light;ui.horizontal(|ui|{ui.selectable_value(&mut self.light,false,"深色主題");ui.selectable_value(&mut self.light,true,"淺色主題");});
        if before!=self.light{Palette::new(self.light,self.preset).style(ctx,self.light);}
@@ -301,5 +400,6 @@ impl eframe::App for Launcher{
     }
    });
   });
+  if self.custom_title{resize_edges(ctx);}
  }
 }
