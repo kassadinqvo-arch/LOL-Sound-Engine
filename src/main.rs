@@ -60,7 +60,7 @@ impl CategoryPaths {
     }
 }
 #[derive(Deserialize)]
-struct Server { port: u16, api_manager_port: u16 }
+struct Server { port: u16, api_manager_port: u16, #[serde(default)] vima_final_cross_port:Option<u16> }
 #[derive(Deserialize)]
 struct Background { volume_scale: VolumeScale, fade_in_ms: u64, fade_out_ms: u64, duck_in_ms: u64, duck_out_ms: u64 }
 impl Config {
@@ -120,6 +120,7 @@ struct App {
     runtime: Mutex<Runtime>,
     updates: watch::Sender<Snapshot>,
     player: Mutex<()>,
+    shutdown: watch::Sender<bool>,
 }
 impl App {
     fn sync_events(&self,rt:&mut Runtime){
@@ -128,7 +129,7 @@ impl App {
         let next=rt.mixer.views();
         for d in &rt.snap.event_decks {
             if let Some(n)=next.iter().find(|n|n.id==d.id){if n.retiring&&n.gain==0.0&&d.gain!=0.0{rt.journal.emit("FADING",n,Some("PREEMPTED_SAFE_HANDOFF"),None);}}
-            else if rt.journal.position(&d.id).is_some(){rt.journal.emit("INTERRUPTED",d,Some("REPLACED_OR_STOPPED"),next.iter().find(|n|n.channel==d.channel&&!n.retiring).map(|n|n.name.as_str()));}
+            else {rt.journal.emit("INTERRUPTED",d,Some("REPLACED_OR_STOPPED"),next.iter().find(|n|n.channel==d.channel&&!n.retiring).map(|n|n.name.as_str()));}
         }
         rt.snap.event_decks=next;
         if rt.snap.active && was_busy!=busy {
@@ -197,7 +198,10 @@ async fn run_inputs(app: Arc<App>) {
 async fn run_mixer(app:Arc<App>){
     let mut tick=tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
+    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){let name=p.name.clone();let id=rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);rt.journal.register(&id);if let Some(port)=app.config.server.vima_final_cross_port{tokio::spawn(notify_vima(port,name,p.fade));}}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
+}
+async fn notify_vima(port:u16,name:String,fade:u64){
+ if let Ok(client)=reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build(){let _=client.post(format!("http://127.0.0.1:{port}/api/level6-final-cross")).json(&json!({"replaced_by":name,"fade_ms":fade})).send().await;}
 }
 async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let expected = format!("127.0.0.1:{}", app.config.server.port);
@@ -207,7 +211,7 @@ async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Re
     next.run(req).await
 }
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
-    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.config.server.port}))
+    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.config.server.port,"pid":std::process::id()}))
 }
 async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
 async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html).await }
@@ -272,11 +276,12 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
                     rt.pending_cross=Some(PendingCross{name:name.clone(),file,volume:sound.volume,at:Instant::now()+Duration::from_millis(g.cross_start_delay_ms),fade:g.cross_ms,envelope:g.incoming_envelope});
                     return Json(json!({"ok":true,"scheduled":true,"name":name,"grace_window_ms":g.total_grace_ms,"cross_start_ms":g.cross_start_delay_ms,"cross_ms":g.cross_ms,"grace_plan":g})).into_response();
                 }}
-                if let Some((d,(p,_)))=current.as_ref().zip(pos){let plan=profiles.auto(&d.name,&name,p);let id=rt.mixer.handoff(name.clone(),file,sound.volume,plan.cut_delay_ms,plan.fade_ms,plan.incoming_envelope);app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":true,"name":name,"channel":"main","playback_id":id,"plan":plan})).into_response();}
+                if let Some((d,(p,_)))=current.as_ref().zip(pos){let plan=profiles.auto(&d.name,&name,p);let id=rt.mixer.handoff(name.clone(),file,sound.volume,plan.cut_delay_ms,plan.fade_ms,plan.incoming_envelope);let command_id=rt.journal.register(&id);app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":true,"name":name,"channel":"main","playback_id":id,"command_id":command_id,"plan":plan})).into_response();}
             }
             let id=if let Some((cut,fade,envelope))=handoff{rt.mixer.handoff(name,file,sound.volume,cut,fade,envelope)}else{rt.mixer.play(channel,name,file,sound.volume)};
+            let command_id=rt.journal.register(&id);
             app.sync_events(&mut rt);app.publish(&rt);
-            Json(json!({"ok":true,"playback_id":id,"channel":channel})).into_response()
+            Json(json!({"ok":true,"playback_id":id,"channel":channel,"command_id":command_id})).into_response()
     }
 }
 async fn event_audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Request)->Response{
@@ -295,11 +300,13 @@ async fn ws(State(app):State<Arc<App>>,headers:HeaderMap,upgrade:WebSocketUpgrad
 async fn player_socket(app:Arc<App>,mut socket:WebSocket){
     // Exactly one playback client; control page uses read-only HTTP.
     let Ok(_guard)=app.player.try_lock() else {let _=socket.send(Message::Close(None)).await;return};
+    let mut shutdown=app.shutdown.subscribe();
     let mut rx=app.updates.subscribe();
     let first=rx.borrow_and_update().clone();
     if socket.send(Message::Text(serde_json::to_string(&first).unwrap().into())).await.is_err(){return;}
     loop{
         tokio::select!{
+            _=shutdown.changed()=>{if *shutdown.borrow(){let _=socket.send(Message::Close(None)).await;break;}},
             update=rx.changed()=>{
                 if update.is_err(){break;}
                 let snap=rx.borrow_and_update().clone();
@@ -361,7 +368,7 @@ async fn legacy_status(State(app):State<Arc<App>>,OriginalUri(uri):OriginalUri)-
   let d=rt.snap.event_decks.iter().find(|d|d.channel==channel&&!d.retiring);
   let info=d.and_then(|d|rt.journal.position(&d.id));
   let (position,duration)=info.unwrap_or_default();
-  json!({"channel":channel,"status":if info.is_some(){"PLAYING"}else if d.is_some(){"OPENING"}else{"STOPPED"},"current_sound":d.map(|d|d.name.as_str()),"playback_id":d.map(|d|d.id.as_str()),"position_ms":position,"duration_ms":duration,"player_connected":app.player.try_lock().is_err(),"current_label":d.map(|d|d.name.as_str()),"effective_volume":d.map_or(0.0,|d|d.gain*100.0)})
+  json!({"channel":channel,"status":if d.is_some_and(|d|d.paused){"PAUSED"}else if info.is_some(){"PLAYING"}else if d.is_some(){"OPENING"}else{"STOPPED"},"current_sound":d.map(|d|d.name.as_str()),"playback_id":d.map(|d|d.id.as_str()),"position_ms":position,"duration_ms":duration,"player_connected":app.player.try_lock().is_err(),"current_label":d.map(|d|d.name.as_str()),"effective_volume":d.map_or(0.0,|d|d.gain*100.0)})
  };
  Json(match uri.path(){"/api/exception-status"=>status(Channel::Exception),"/api/all-status"=>json!({"main":status(Channel::Main),"exception":status(Channel::Exception)}),_=>status(Channel::Main)})
 }
@@ -386,6 +393,8 @@ async fn legacy_post(State(app):State<Arc<App>>,mut headers:HeaderMap,OriginalUr
   },
   "/api/main-schedule-release"=>EventCommand::Release{playback_id:v["playback_id"].as_str().unwrap_or("").into(),cut_delay_ms:v["cut_delay_ms"].as_u64().unwrap_or(0),fade_ms:v["fade_ms"].as_u64().unwrap_or(120)},
   "/api/main-fade-stop"=>{let mut rt=app.runtime.lock().await;rt.pending_cross=None;let id=rt.snap.event_decks.iter().find(|d|d.channel==Channel::Main&&!d.retiring).map(|d|d.id.clone());let ok=id.is_none_or(|id|rt.mixer.schedule_release(&id,0,v["duration_ms"].as_u64().unwrap_or(300).min(10000)));return Json(json!({"ok":ok})).into_response();},
+  "/api/pause"|"/api/resume"|"/api/seek"=>{let mut rt=app.runtime.lock().await;let ok=match uri.path(){"/api/pause"=>rt.mixer.pause(true),"/api/resume"=>rt.mixer.pause(false),_=>rt.mixer.seek(v["position_ms"].as_u64().unwrap_or(0))};app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":ok})).into_response();},
+  "/api/shutdown"=>{app.shutdown.send_replace(true);return Json(json!({"ok":true})).into_response();},
   "/api/stop-all"=>{let mut rt=app.runtime.lock().await;rt.pending_cross=None;rt.mixer.stop(Channel::Main);rt.mixer.stop(Channel::Exception);app.sync_events(&mut rt);app.publish(&rt);return Json(json!({"ok":true})).into_response();},
   _=>return (StatusCode::NOT_IMPLEMENTED,Json(json!({"ok":false,"reason":"PREVIEW_UNSUPPORTED"}))).into_response()
  };
@@ -400,13 +409,14 @@ async fn main()->Result<(),Box<dyn std::error::Error>>{
     let port=config.server.port;
     let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:None,gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new()};
     let (updates,_)=watch::channel(snap.clone());
+    let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
-    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None}),updates,player:Mutex::new(())});
+    let app=Arc::new(App{config,runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None}),updates,player:Mutex::new(()),shutdown});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
-    axum::serve(listener,router).await?;
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
+    axum::serve(listener,router).with_graceful_shutdown(async move{while !*shutdown_rx.borrow(){if shutdown_rx.changed().await.is_err(){break;}}}).await?;
     Ok(())
 }
 

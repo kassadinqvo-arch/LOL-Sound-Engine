@@ -19,7 +19,8 @@
   },
   "server": {
     "port": 18787,
-    "api_manager_port": 8790
+    "api_manager_port": 8790,
+    "vima_final_cross_port": null
   },
   "background": {
     "volume_scale": "fraction",

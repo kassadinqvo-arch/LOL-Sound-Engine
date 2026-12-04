@@ -34,6 +34,8 @@ impl Envelope {
 pub struct DeckView {
     pub id:String,pub name:String,pub channel:Channel,pub gain:f64,pub fade_ms:u64,
     pub retiring:bool,
+    pub paused:bool,
+    pub seek:Option<(u64,u64)>,
 }
 #[derive(Clone, Copy)]
 struct Rule{start:f64,fade:f64,target:f64}
@@ -83,13 +85,15 @@ impl Mixer {
     }
     fn insert(&mut self,channel:Channel,name:String,file:PathBuf,volume:f64,envelope:Option<Envelope>)->String{
         let id=uuid::Uuid::new_v4().to_string();
-        let deck=Deck{view:DeckView{id:id.clone(),name,channel,gain:volume,fade_ms:0,retiring:false},file,base:volume,pos:0.0,timeline:Timeline::default(),envelope};
+        let deck=Deck{view:DeckView{id:id.clone(),name,channel,gain:volume,fade_ms:0,retiring:false,paused:false,seek:None},file,base:volume,pos:0.0,timeline:Timeline::default(),envelope};
         match channel{
             Channel::Main=>{self.main=Some(deck);self.refresh(Instant::now(),0);}
             Channel::Exception=>{self.exception=Some(deck);self.restore=None;self.refresh(Instant::now(),0);}
         }
         id
     }
+    pub fn pause(&mut self,paused:bool)->bool{if let Some(d)=&mut self.main{d.view.paused=paused;true}else{false}}
+    pub fn seek(&mut self,pos:u64)->bool{if let Some(d)=&mut self.main{let n=d.view.seek.map_or(1,|(n,_)|n.saturating_add(1));d.pos=pos as f64;d.view.seek=Some((n,pos));d.timeline=Timeline::default();true}else{false}}
     pub fn schedule_release(&mut self,id:&str,delay:u64,fade:u64)->bool{
         if !self.main.as_ref().is_some_and(|d|d.view.id==id){return false;}
         self.release=Some((id.to_owned(),Instant::now()+Duration::from_millis(delay),fade));true
@@ -137,7 +141,7 @@ impl Mixer {
     }
     pub fn stop(&mut self,channel:Channel)->bool{
         match channel{
-            Channel::Main=>{let changed=self.main.take().is_some()||!self.retiring.is_empty();self.retiring.clear();changed}
+            Channel::Main=>{self.release=None;let changed=self.main.take().is_some()||!self.retiring.is_empty();self.retiring.clear();changed}
             Channel::Exception=>{
                 let removed=self.exception.take().is_some();
                 if removed{self.restore=Some(Instant::now());self.refresh(Instant::now(),0);}

@@ -68,6 +68,18 @@ function eventRamp(d,target,ms){
   const step=()=>{const p=Math.min(1,(performance.now()-start)/ms);d.audio.volume=from+(target-from)*p;if(p<1)d.frame=requestAnimationFrame(step);};
   d.frame=requestAnimationFrame(step);
 }
+function applyEventControls(d,view){
+  if(view.seek&&d.seek!==view.seek[0]){
+    d.seek=view.seek[0];const target=view.seek[1]/1000;
+    const apply=()=>{if(eventPlayers.get(view.id)===d&&d.seek===view.seek[0]){try{d.audio.currentTime=Math.min(target,Number.isFinite(d.audio.duration)?d.audio.duration:target);}catch(e){console.error(e);}}};
+    if(d.audio.readyState>0)apply();else d.audio.addEventListener("loadedmetadata",apply,{once:true});
+  }
+  if(d.paused!==Boolean(view.paused)){
+    d.paused=Boolean(view.paused);
+    if(d.paused)d.audio.pause();
+    else d.audio.play().catch(e=>{if(eventPlayers.get(view.id)===d&&e.name!=="AbortError")eventReport(view.id,"event_failed");});
+  }
+}
 function receiveEvents(s){
   if(epoch!==s.epoch)for(const id of eventPlayers.keys())clearEvent(id);
   const decks=s.event_decks||[],ids=new Set(decks.map(d=>d.id));
@@ -75,13 +87,13 @@ function receiveEvents(s){
   for(const view of decks){
     const target=Math.max(0,Math.min(1,view.gain));
     let d=eventPlayers.get(view.id);
-    if(d){if(eventPending.has(view.id)){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(eventPending.get(view.id)));}else if(d.target!==target)eventRamp(d,target,view.fade_ms);continue;}
+    if(d){applyEventControls(d,view);if(eventPending.has(view.id)){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(eventPending.get(view.id)));}else if(d.target!==target)eventRamp(d,target,view.fade_ms);continue;}
     const el=new Audio();el.preload="auto";el.volume=target;
-    d={audio:el,target,frame:0};eventPlayers.set(view.id,d);
+    d={audio:el,target,frame:0,paused:true,seek:null};eventPlayers.set(view.id,d);
     el.addEventListener("ended",()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_ended");});
     el.addEventListener("error",()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_failed");});
     el.src="/event-audio/"+encodeURIComponent(view.id);
-    el.play().catch(()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_failed");});
+    applyEventControls(d,view);
   }
 }
 
@@ -89,7 +101,7 @@ setInterval(()=>{
   if(!ws||ws.readyState!==WebSocket.OPEN||!epoch)return;
   for(const [id,d] of eventPlayers){
     if(!eventPending.has(id)&&!d.audio.paused&&Number.isFinite(d.audio.currentTime))
-      ws.send(JSON.stringify({action:"event_position",epoch,playback_id:id,position_ms:d.audio.currentTime*1000,duration_ms:Number.isFinite(d.audio.duration)?Math.round(d.audio.duration*1000):0}));
+      ws.send(JSON.stringify({action:"event_position",epoch,playback_id:id,position_ms:Math.round(d.audio.currentTime*1000),duration_ms:Number.isFinite(d.audio.duration)?Math.round(d.audio.duration*1000):0}));
   }
 },100);
 let playGeneration=0;
