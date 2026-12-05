@@ -222,7 +222,7 @@ impl App {
     }
 }
 async fn run_inputs(app: Arc<App>) {
-    let client=reqwest::Client::builder().no_proxy().timeout(Duration::from_secs(1)).build().expect("HTTP client");
+    let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(1)).build().expect("HTTP client");
     let url=format!("http://127.0.0.1:{}/api/status",app.config.server.api_manager_port);
     let mut reader=None;let mut reader_cert=None;let mut identity=game_source::MatchIdentity::default();let mut last_ok=Instant::now();
     let mut cursor=game_source::Cursor::default();
@@ -338,14 +338,21 @@ async fn run_mixer(app:Arc<App>){
     loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){let name=p.name.clone();let id=rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);if let Some(rule)=p.late_rule{rt.mixer.set_late_rule(&id,rule);}rt.journal.register(&id);if let Some(port)=app.config.server.vima_final_cross_port{tokio::spawn(notify_vima(port,name,p.fade));}}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}else if rt.snap.native_clock!=app.native_ready.load(Ordering::Acquire){publish_clock(&app,&mut rt);}}
 }
 async fn notify_vima(port:u16,name:String,fade:u64){
- if let Ok(client)=reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build(){let _=client.post(format!("http://127.0.0.1:{port}/api/level6-final-cross")).json(&json!({"replaced_by":name,"fade_ms":fade})).send().await;}
+ if let Ok(client)=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_millis(500)).build(){let _=client.post(format!("http://127.0.0.1:{port}/api/level6-final-cross")).json(&json!({"replaced_by":name,"fade_ms":fade})).send().await;}
 }
 async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
     let expected = format!("127.0.0.1:{}", app.port());
     if req.headers().get("host").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
         return StatusCode::FORBIDDEN.into_response();
     }
-    next.run(req).await
+    if req.headers().get("origin").is_some_and(|v|v.to_str().ok()!=Some(format!("http://{expected}").as_str())) || req.headers().get("sec-fetch-site").is_some_and(|v|v=="cross-site") {
+        return StatusCode::FORBIDDEN.into_response();
+    }
+    let mut response=next.run(req).await;
+    response.headers_mut().insert("x-content-type-options",axum::http::HeaderValue::from_static("nosniff"));
+    response.headers_mut().insert("referrer-policy",axum::http::HeaderValue::from_static("no-referrer"));
+    response.headers_mut().insert("cross-origin-resource-policy",axum::http::HeaderValue::from_static("same-origin"));
+    response
 }
 async fn source_status(State(app):State<Arc<App>>)->Json<Value>{
  let source=app.source_config.lock().await.clone();

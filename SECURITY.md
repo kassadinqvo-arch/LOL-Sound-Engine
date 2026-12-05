@@ -1,0 +1,15 @@
+# Security and distribution
+
+This preview uses user-selected local audio, a loopback-only HTTP/WebSocket server and a user-started child process. It does not require administrator rights or disabling security software. Only use trusted local HTML/configuration; custom HTML is executable browser content. The official Riot HTTPS adapter currently permits the local self-signed certificate when no custom CA is configured, so this is not strong process authentication. Local processes with access to loopback can call compatibility endpoints; do not expose them through a proxy or public bind. Network redirects from local service clients are disabled.
+
+## Build evidence
+
+The Windows CI resolves Cargo.lock if missing, records the exact lock, then builds and tests with --locked. The generated lock must still be reviewed and committed to ensure repeatability across runs. Security tools are version pinned; RustSec vulnerabilities and unapproved dependency sources block distribution. CI generates a CycloneDX Cargo dependency inventory (includes build dependencies; not a binary-level analysis). Actions are pinned to commit IDs. The packaging script copies an explicit allowlist and checks each ZIP entry against its source. Defender scans the executable and final ZIP; unavailable/failed scans, changed hashes or new detections stop the release. Security evidence is uploaded separately even when the build fails. Artifact attestations establish provenance, not absence of malware or Authenticode trust.
+
+Verify the inner ZIP SHA-256 against SHA256SUMS.txt. With the official GitHub CLI, verify the exact file using:
+    gh attestation verify LOL-Sound-Engine-Windows-x64-PREVIEW.zip --repo kassadinqvo-arch/LOL-Sound-Engine
+The outer Actions download wrapper is created by GitHub, not the package script, and is not the attested inner ZIP.
+
+No Authenticode certificate is configured; do not install a self-signed certificate to suppress warnings. A clean scan cannot establish that Firefox/Google Safe Browsing will accept the file. Do not bypass a warning or add exclusions. Record the exact artifact/run, hash and browser warning; if the independently reviewed file is clean, ask the relevant vendor for false-positive review. Never upload personal settings or private audio as evidence.
+
+Report security concerns privately to the maintainer. Do not include access tokens, machine paths or private configuration in public issues.

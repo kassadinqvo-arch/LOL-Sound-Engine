@@ -13,7 +13,11 @@ import webbrowser
 _lock = threading.RLock()
 _proc = None
 _owned = False
-_http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+_http = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
 def _config():
     cfg = Path(os.environ.get("LOL_SOUND_ENGINE_CONFIG", str(Path(__file__).with_name("engine.local.json")))).expanduser().resolve()

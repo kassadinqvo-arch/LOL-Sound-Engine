@@ -16,6 +16,10 @@ class BridgeTests(unittest.TestCase):
             bridge.get_lifecycle_events(1, 30000, "a&b")
             self.assertIn("epoch=a%26b", call.call_args.args[1])
             self.assertEqual(call.call_args.kwargs["timeout"], 31)
+    def test_redirect_refused(self):
+        import urllib.request
+        req = urllib.request.Request("http://127.0.0.1:18787/api/health")
+        self.assertIsNone(bridge._NoRedirect().redirect_request(req, None, 302, "Found", {}, "https://example.invalid/"))
     def test_not_owned(self):
         with patch.object(bridge, "shutdown_service") as stop:
             self.assertTrue(bridge.shutdown_service_if_owned()["skipped"])
