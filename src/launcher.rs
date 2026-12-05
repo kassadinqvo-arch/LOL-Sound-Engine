@@ -243,7 +243,7 @@ impl Launcher{
     let active=ready&&name.is_some();
     egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.,p.line)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(8)).show(ui,|ui|{
      ui.set_min_width(ui.available_width());ui.label(egui::RichText::new(ch.to_uppercase()).size(12.).color(p.accent).strong());
-     ui.label(egui::Label::new(name.unwrap_or("沒有播放中的音效")).truncate());
+     ui.add(egui::Label::new(name.unwrap_or("沒有播放中的音效")).truncate());
      let seek_id=ui.id().with("seek");let mut value=ui.data_mut(|d|d.get_temp::<f64>(seek_id)).unwrap_or(pos as f64);
      let width=ui.available_width();let resp=visible_slider(ui,p,&mut value,dur.max(1) as f64,active&&dur>0,width);
      if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(seek_id,value));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(seek_id));command=Some(json!({"channel":ch,"action":"seek","position_ms":value as u64}));}
@@ -790,7 +790,7 @@ fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::pa
         ui.push_id((&pool["id"].to_string(),&path),|ui|{
          egui::Frame::new().inner_margin(egui::Margin::symmetric(4,5)).show(ui,|ui|{
           ui.horizontal_wrapped(|ui|{
-           ui.allocate_ui_with_layout(egui::vec2(220.,28.),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.label(egui::Label::new(egui::RichText::new(filename).size(13.)).truncate()).on_hover_text(&path);});
+           ui.allocate_ui_with_layout(egui::vec2(220.,28.),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.add(egui::Label::new(egui::RichText::new(filename).size(13.)).truncate()).on_hover_text(&path);});
            let slider_id=ui.id().with("volume_draft");
            let mut volume=ui.data_mut(|d|d.get_temp::<f64>(slider_id)).unwrap_or(stored);
            let active=editable&&key.is_some()&&file["exists"]==true;
