@@ -233,3 +233,12 @@ mod category_tests {
         std::fs::remove_dir_all(dir).unwrap();
     }
 }
+
+#[cfg(test)]mod full_game_loop_tests{
+ use super::*;
+ #[test]fn every_track_once_per_round_and_no_boundary_repeat(){
+  let files=vec!["one.mp3".into(),"two.MP3".into(),"three.mp3".into()];let mut bag=ShuffleBag::default();let mut last=None;
+  for _ in 0..12{let round:Vec<_>=(0..files.len()).map(|_|bag.next(&files).unwrap()).collect();assert_eq!(round.iter().collect::<HashSet<_>>().len(),files.len());assert!(round.iter().all(|x|files.contains(x)));if let Some(previous)=last{assert_ne!(round[0],previous);}last=round.last().cloned();}
+ }
+ #[test]fn one_track_repeats_indefinitely(){let mut bag=ShuffleBag::default();let songs=vec!["only.mp3".to_owned()];for _ in 0..10{assert_eq!(bag.next(&songs).as_deref(),Some("only.mp3"));}}
+}

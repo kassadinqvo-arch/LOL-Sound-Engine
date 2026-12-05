@@ -265,7 +265,7 @@ async fn run_inputs(app: Arc<App>) {
             let s=match client.get(&url).send().await{Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),_=>None};let name=s.as_ref().map(|_|"legacy_custom");(s,None,name)
         };
         let extras=if app.v3_live&&source_name==Some("custom"){if let (Some(c),Some(r),Some(s),Some(_))=(&source,&mut reader,&status,&data){let port=c.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port);r.v3_extras(port,s).await}else{None}}else{None};
-        if let Some(d)=&data{
+        if !app.manual_v3{if let Some(d)=&data{
           let c={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
           if let Some(c)=c{
             if discovery_catalog.as_ref().is_none_or(|old|!std::sync::Arc::ptr_eq(old,&c)){
@@ -276,11 +276,12 @@ async fn run_inputs(app: Arc<App>) {
             }
             if official_preset::discover(&mut discovered,d,&known){if let Err(e)=background::save_state(&discovered,&discovery_path){eprintln!("event discovery save: {e}");}}
           }
-        }
+        }}
         let mut triggers=Vec::new();let mut shared_session=None;
         let ending=status.as_ref().is_some_and(|s|s.lol.game_end_event_seen);
-        if source.is_some(){if let Some(s)=&status{last_ok=Instant::now();shared_session=identity.observe(s,data.as_ref());}else if last_ok.elapsed()>Duration::from_secs(30){identity.expire();}
-        if let (Some(id),Some(d),Some(name))=(&shared_session,&data,source_name){for event in cursor.events(name,id,d){triggers.push((id.clone(),event));}if !ending{let c={app.event_store.lock().await.as_mut().and_then(|s|{let c=s.refresh();s.error.is_none().then_some(c)})};if let Some(c)=c{for event in decisions.observe(&c,d,id){triggers.push((id.clone(),event));}}}}}
+        if status.is_some(){last_ok=Instant::now();}
+        if source.is_some(){if let Some(s)=&status{shared_session=identity.observe(s,data.as_ref());}else if last_ok.elapsed()>Duration::from_secs(30){identity.expire();}
+        if !app.manual_v3{if let (Some(id),Some(d),Some(name))=(&shared_session,&data,source_name){for event in cursor.events(name,id,d){triggers.push((id.clone(),event));}if !ending{let c={app.event_store.lock().await.as_mut().and_then(|s|{let c=s.refresh();s.error.is_none().then_some(c)})};if let Some(c)=c{for event in decisions.observe(&c,d,id){triggers.push((id.clone(),event));}}}}}}
         
         let mut rt=app.runtime.lock().await;
         let old=serde_json::to_string(&rt.snap).ok();
@@ -316,7 +317,7 @@ async fn run_inputs(app: Arc<App>) {
                 _=>{},
             }
         }
-        if source.is_some()&&!rt.snap.api_connected&&last_ok.elapsed()>Duration::from_secs(30)&&rt.snap.active{rt.snap.active=false;rt.snap.session=None;rt.snap.fade_ms=app.config.background.fade_out_ms;rt.pending_cross=None;rt.mixer.stop(Channel::Main);rt.mixer.stop(Channel::Exception);app.sync_events(&mut rt);}
+        if !rt.snap.api_connected&&last_ok.elapsed()>Duration::from_secs(30)&&rt.snap.active{rt.snap.active=false;rt.snap.session=None;rt.snap.fade_ms=app.config.background.fade_out_ms;rt.pending_cross=None;rt.mixer.stop(Channel::Main);rt.mixer.stop(Channel::Exception);app.sync_events(&mut rt);}
         if rt.snap.active && rt.snap.track_id.is_none() && Instant::now()>=rt.next_retry { app.select(&mut rt); }
         rt.snap.gain=if rt.snap.active {background_gain(rt.snap.base.unwrap_or(0.0),rt.mixer.busy(),false,false)*rt.volumes.bg()} else {0.0};
         if old!=serde_json::to_string(&rt.snap).ok() {app.publish(&rt);}
@@ -325,6 +326,12 @@ async fn run_inputs(app: Arc<App>) {
         if app.v3_live{
             if let (Some(session),Some(d),Some(s),Some(e))=(&active_session,&data,&status,extras){if !ending{v3_runtime::observe(&app,session,d,s,e).await;}}
             if ending||active_session.is_none(){v3_runtime::clear(&app).await;}
+            continue;
+        }
+        // V3 manual mode observes only game lifecycle/BGM. Never execute the
+        // projected manual catalog as automatic MAIN/EXCEPTION rules.
+        if app.manual_v3{
+            if ending{let mut rt=app.runtime.lock().await;rt.snap.session=None;rt.delayed.keep_session(None);app.publish(&rt);}
             continue;
         }
         for (session,event) in triggers{
@@ -477,7 +484,7 @@ async fn transport_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):J
   match edit.action.as_str(){
    "pause"|"resume" if rt.snap.track_id.is_some()=>{rt.snap.background_paused=edit.action=="pause";true},
    "seek"|"jump" if rt.snap.track_id.is_some()=>{if let Some(n)=target(rt.snap.background_position_ms,rt.snap.background_duration_ms){let seq=rt.snap.background_seek.map_or(1,|(s,_)|s.wrapping_add(1));rt.snap.background_seek=Some((seq,n));rt.snap.background_position_ms=n;true}else{false}},
-   "next"=>{app.select(&mut rt);rt.snap.active=rt.snap.track_id.is_some();app.refresh_volume(&mut rt);rt.snap.active},
+   "next" if rt.snap.active=>{app.select(&mut rt);app.refresh_volume(&mut rt);true},
    "stop"=>{rt.snap.background_paused=true;let seq=rt.snap.background_seek.map_or(1,|(s,_)|s.wrapping_add(1));rt.snap.background_seek=Some((seq,0));rt.snap.background_position_ms=0;true},
    _=>false
   }
@@ -1017,7 +1024,8 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
     let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,appearance_lock:Mutex::new(()),bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default(),last_sync:Instant::now(),preview_obs:None,preview_windows:None}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),manual_v3,v3_live,v3:Mutex::new(v3_runtime::Engine::default()),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
     #[cfg(windows)] {native_audio::spawn(app.clone());native_audio::spawn_preview(app.clone());}
-    if !manual_v3||v3_live{tokio::spawn(run_inputs(app.clone()));}
+    // Background music depends on game lifecycle, not V3 event-rule readiness.
+    tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));
     tokio::spawn(run_resources(app.clone()));
     tokio::spawn(run_delayed(app.clone()));

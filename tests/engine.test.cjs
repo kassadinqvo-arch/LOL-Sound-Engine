@@ -105,3 +105,47 @@ test('real Rust server, MP3 playback, range, reconnect and lifecycle',{timeout:9
   await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
  }
 });
+
+test('V3 manual mode still follows custom game lifecycle for full-game BGM',{timeout:45000},async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'lol-bgm-v3-'));
+ const repo=process.cwd(),music=path.join(dir,'music'),conf=path.join(dir,'config.json');
+ let child,api,probe,childError;
+ let game={in_game:false,session_id:1,game_end_event_seen:false,reconnect_pending:false,game_time:null};
+ try{
+  await fs.mkdir(music);await fs.writeFile(path.join(music,'one.mp3'),'fixture: no decoder connected');await fs.writeFile(path.join(music,'two.MP3'),'fixture: no decoder connected');
+  await fs.writeFile(path.join(dir,'game.cfg'),'MusicVolume=0.6\n');
+  await fs.writeFile(path.join(dir,'Events.jsonc'),JSON.stringify({rule_schema:{version:3},events:{}}));
+  api=http.createServer((req,res)=>{
+   res.setHeader('Content-Type','application/json');
+   if(req.url==='/api/status')res.end(JSON.stringify({manager:{instance_id:'bgm-test'},lol:game}));
+   else if(req.url==='/api/cache/allgamedata')res.end(JSON.stringify({session_id:game.session_id,cache:{ok:true,age_ms:0,data:{gameData:{gameTime:game.game_time},events:{Events:[{EventName:'GameStart',EventID:0,EventTime:0}]},allPlayers:[]}}}));
+   else{res.statusCode=404;res.end();}
+  });
+  const apiPort=await listen(api);probe=http.createServer();const port=await listen(probe);await close(probe);
+  await fs.writeFile(conf,JSON.stringify({paths:{sound_player_html:path.join(repo,'web','Sound_Player.html'),sound_manager_html:path.join(repo,'web','Sound_Manager.html'),bgm_default:'music',lol_game_cfg:'game.cfg',shuffle_state:'state.json',event_root:'music',events_file:'Events.jsonc'},source:{mode:'custom',fallback_official:false},output:{obs:true,native:false},server:{port,api_manager_port:apiPort},background:{volume_scale:'fraction',fade_in_ms:150,fade_out_ms:150,duck_in_ms:100,duck_out_ms:100}}));
+  const exe=process.env.ENGINE_EXE||path.join(repo,'target','x86_64-pc-windows-msvc','release','LOL_Sound_Engine.exe');child=spawn(exe,['--config',conf,'--manual-v3'],{stdio:'inherit'});child.on('error',e=>childError=e);
+  const base='http://127.0.0.1:'+port;
+  async function get(p){if(childError)throw childError;const r=await fetch(base+p,{signal:AbortSignal.timeout(2000)});assert.equal(r.status,200);return r.json();}
+  const status=()=>get('/api/background-preview');
+  await eventually(async()=>{const s=await status();return s.api_connected&&!s.active;});
+  assert.equal((await get('/api/health')).automatic_rules,false);
+  const post=(channel,action)=>fetch(base+'/api/transport',{method:'POST',headers:{Origin:base,'Content-Type':'application/json'},body:JSON.stringify({channel,action})});
+  assert.equal((await post('background','next')).status,409);
+  game={...game,in_game:true,game_time:5};
+  const first=await eventually(async()=>{const s=await status();return s.active&&s.track_id?s:null;});
+  assert.equal(first.category,'full_game');assert.equal(first.gain,0.6);assert.equal(first.event_decks.length,0);
+  assert.equal((await post('background','next')).status,200);
+  const second=await status();assert.notEqual(second.track_name,first.track_name);
+  assert.equal((await post('background','next')).status,200);assert.equal((await status()).track_name,first.track_name);
+  game={...game,in_game:false,reconnect_pending:true};await sleep(1200);assert.equal((await status()).active,true);
+  game={...game,reconnect_pending:false,game_end_event_seen:true};await eventually(async()=>{const s=await status();return !s.active&&s.gain===0;});
+  assert.equal((await post('background','next')).status,409);
+  game={in_game:true,session_id:2,game_end_event_seen:false,reconnect_pending:false,game_time:3};
+  await eventually(async()=>{const s=await status();return s.active&&s.track_id!==second.track_id;});
+  assert.equal((await status()).event_decks.length,0);
+ }finally{
+  if(child&&child.pid&&child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill();await Promise.race([exited,sleep(3000)]);}
+  if(api){api.closeAllConnections();await close(api);}if(probe)await close(probe);
+  await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+ }
+});
