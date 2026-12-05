@@ -55,7 +55,7 @@ pub fn spawn(app:Arc<App>){
    let Some((_,output))=stream.as_ref()else{continue};
    let plan=handle.block_on(async{
     let rt=app.runtime.lock().await;
-    let background=rt.snap.track_id.as_ref().zip(rt.snap.track_name.as_ref()).and_then(|(id,name)|{let root=app.config.paths.bgm_default.canonicalize().ok()?;let p=root.join(name).canonicalize().ok()?;p.starts_with(&root).then(||(id.clone(),p,rt.snap.gain,rt.snap.fade_ms,rt.snap.active))});
+    let background=rt.snap.track_id.as_ref().zip(rt.snap.track_name.as_ref()).and_then(|(id,name)|{let root=app.bgm_path(rt.snap.category).canonicalize().ok()?;let p=root.join(name).canonicalize().ok()?;p.starts_with(&root).then(||(id.clone(),p,rt.snap.gain,rt.snap.fade_ms,rt.snap.active))});
     let decks=rt.snap.event_decks.iter().filter_map(|d|{let root=app.config.paths.event_root.as_ref()?.canonicalize().ok()?;let p=rt.mixer.file(&d.id)?.canonicalize().ok()?;if !p.starts_with(&root){return None;}let pos=rt.journal.position(&d.id).map_or(0,|(p,_)|p);Some((d.clone(),p,pos))}).collect();
     Plan{epoch:rt.snap.epoch.clone(),background,decks}
    });

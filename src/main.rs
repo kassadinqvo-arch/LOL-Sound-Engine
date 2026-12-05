@@ -10,6 +10,7 @@ mod rules;
 mod volumes;
 mod resources;
 mod delayed;
+mod bgm_policy;
 use volumes::{Volumes,Edit as VolumeEdit};
 #[cfg(windows)] mod native_audio;
 #[cfg(windows)] mod launcher;
@@ -77,6 +78,7 @@ struct CategoryPaths {
     disadvantage_32: Option<PathBuf>,
 }
 impl CategoryPaths {
+    fn path(&self,category:Category)->Option<&Path>{match category{Category::FullGame=>None,Category::Ahead12=>self.advantage_12.as_deref(),Category::Behind12=>self.disadvantage_12.as_deref(),Category::Ahead22=>self.advantage_22.as_deref(),Category::Behind22=>self.disadvantage_22.as_deref(),Category::Ahead32=>self.advantage_32.as_deref(),Category::Behind32=>self.disadvantage_32.as_deref()}}
     fn resolve(&mut self, root: &Path) -> Result<(), &'static str> {
         for p in [&mut self.advantage_12, &mut self.disadvantage_12, &mut self.advantage_22, &mut self.disadvantage_22, &mut self.advantage_32, &mut self.disadvantage_32].into_iter().flatten() {
             if p.as_os_str().is_empty() { return Err("empty category path"); }
@@ -126,6 +128,10 @@ struct Snapshot {
     session: Option<String>,
     track_id: Option<String>,
     track_name: Option<String>,
+    category:Category,
+    desired_category:Category,
+    game_time:Option<f64>,
+    kill_difference:Option<i64>,
     base: Option<f64>,
     gain: f64,
     active: bool,
@@ -137,6 +143,7 @@ struct Snapshot {
 struct Runtime {
     snap: Snapshot,
     bag: CategoryHistory,
+    bgm_policy:bgm_policy::Policy,
     last_config: Option<String>,
     next_retry: Instant,
     mixer: Mixer,
@@ -154,6 +161,7 @@ struct App {
     config: Config,
     pool_state_path:PathBuf,
     volume_path:PathBuf,
+    bgm_policy_path:PathBuf,
     resources:Arc<std::sync::Mutex<resources::Resources>>,
     runtime: Mutex<Runtime>,
     updates: watch::Sender<Snapshot>,
@@ -183,11 +191,16 @@ impl App {
     }
     fn refresh_volume(&self,rt:&mut Runtime){self.sync_events(rt);for d in &mut rt.snap.event_decks{if d.gain>0.0||!d.retiring{d.fade_ms=100;}}rt.snap.gain=if rt.snap.active{background_gain(rt.snap.base.unwrap_or(0.0),rt.mixer.busy(),false,false)*rt.volumes.bg()}else{0.0};rt.snap.fade_ms=100;self.publish(rt);}
     fn publish(&self, rt: &Runtime) { self.updates.send_replace(rt.snap.clone()); }
+    fn bgm_path(&self,category:Category)->&Path{self.config.paths.bgm_categories.path(category).unwrap_or(&self.config.paths.bgm_default)}
     fn select(&self, rt: &mut Runtime) {
         rt.snap.track_name = None;
         rt.snap.track_id = None;
-        let Ok(songs) = scan_mp3(&self.config.paths.bgm_default) else { rt.next_retry=Instant::now()+Duration::from_secs(5); return; };
-        if let Some(song)=rt.bag.next(Category::FullGame, &songs) {
+        let desired=rt.snap.desired_category;
+        let mut category=if desired!=Category::FullGame&&self.config.paths.bgm_categories.path(desired).is_none(){Category::FullGame}else{desired};
+        let mut songs=scan_mp3(self.bgm_path(category)).unwrap_or_default();
+        if songs.is_empty()&&category!=Category::FullGame{category=Category::FullGame;songs=scan_mp3(self.bgm_path(category)).unwrap_or_default();}
+        rt.snap.category=category;
+        if let Some(song)=rt.bag.next(category, &songs) {
             if let Err(e)=rt.bag.save(&self.config.paths.shuffle_state) { eprintln!("shuffle persistence failed: {e}"); }
             rt.snap.track_name=Some(song);
             rt.snap.track_id=Some(uuid::Uuid::new_v4().to_string());
@@ -228,6 +241,9 @@ async fn run_inputs(app: Arc<App>) {
         }
         rt.snap.api_connected=status.is_some();rt.snap.source=source_name.map(str::to_owned);
         if let Some(status)=status {
+            rt.snap.game_time=status.lol.game_time;
+            rt.snap.kill_difference=data.as_ref().and_then(bgm_policy::differential);
+            rt.snap.desired_category=bgm_policy::choose(&rt.bgm_policy,rt.snap.game_time,rt.snap.kill_difference);
             let action=if source.is_some(){if status.lol.game_end_event_seen||(!status.lol.in_game&&!status.lol.reconnect_pending){SessionAction::Stop}else if let Some(id)=shared_session{if rt.snap.session.as_ref()==Some(&id){SessionAction::Hold}else{SessionAction::Start(id)}}else{SessionAction::Hold}}else{session_action(&status,rt.snap.session.as_deref())};
             match action {
                 SessionAction::Start(id)=>{
@@ -240,6 +256,7 @@ async fn run_inputs(app: Arc<App>) {
                     rt.snap.active=false;
                     rt.snap.fade_ms=app.config.background.fade_out_ms;
                     rt.snap.session=None;
+                    rt.snap.game_time=None;rt.snap.kill_difference=None;rt.snap.desired_category=Category::FullGame;
                 },
                 _=>{},
             }
@@ -360,13 +377,13 @@ async fn html_file(path:&Path,fallback:&str)->Response{
     match tokio::fs::read_to_string(path).await {Ok(s)=>Html(s).into_response(),Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Html(fallback.to_owned()).into_response(),Err(_)=>(StatusCode::NOT_FOUND,"Configured HTML unavailable").into_response()}
 }
 async fn audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Request)->Response{
-    let path={
+    let (path,root)={
         let rt=app.runtime.lock().await;
         if rt.snap.track_id.as_deref()!=Some(id.as_str()) {return StatusCode::NOT_FOUND.into_response();}
         let Some(name)=rt.snap.track_name.as_ref() else {return StatusCode::NOT_FOUND.into_response()};
-        app.config.paths.bgm_default.join(name)
+        let root=app.bgm_path(rt.snap.category).to_path_buf();(root.join(name),root)
     };
-    let Ok(root)=tokio::fs::canonicalize(&app.config.paths.bgm_default).await else {return StatusCode::NOT_FOUND.into_response()};
+    let Ok(root)=tokio::fs::canonicalize(root).await else {return StatusCode::NOT_FOUND.into_response()};
     let Ok(path)=tokio::fs::canonicalize(path).await else {return StatusCode::NOT_FOUND.into_response()};
     if !path.starts_with(root) {return StatusCode::FORBIDDEN.into_response();}
     match ServeFile::new(path).oneshot(req).await {
@@ -424,6 +441,20 @@ async fn set_volumes(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Jso
 fn profile_path(app:&App)->PathBuf{app.config.paths.handoff_profiles.clone().unwrap_or_else(||background::sibling_path(&app.config.paths.shuffle_state,".handoff.json"))}
 fn load_profiles(app:&App)->Result<Profiles,String>{let path=profile_path(app);if !path.exists()&&app.config.paths.handoff_profiles.is_none(){return Ok(Profiles::default());}Profiles::load(Some(&path))}
 fn editor_origin(app:&App,headers:&HeaderMap)->bool{headers.get("origin").and_then(|v|v.to_str().ok())==Some(format!("http://127.0.0.1:{}",app.config.server.port).as_str())}
+async fn bgm_get(State(app):State<Arc<App>>)->Json<Value>{
+ let policy=app.runtime.lock().await.bgm_policy.clone();
+ let categories=[Category::FullGame,Category::Ahead12,Category::Behind12,Category::Ahead22,Category::Behind22,Category::Ahead32,Category::Behind32];
+ let mut pools=vec![];for category in categories{let configured=category==Category::FullGame||app.config.paths.bgm_categories.path(category).is_some();let root=app.bgm_path(category);let count=if configured{scan_mp3(root).map(|v|v.len()).unwrap_or(0)}else{0};pools.push(json!({"category":category,"configured":configured,"folder":if configured{Some(root)}else{None},"count":count}));}
+ Json(json!({"policy":policy,"pools":pools}))
+}
+async fn bgm_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(p):Json<bgm_policy::Policy>)->Response{
+ if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
+ if !p.valid(){return (StatusCode::BAD_REQUEST,Json(json!({"error":"thresholds must be 1..100"}))).into_response();}
+ let mut rt=app.runtime.lock().await;
+ if let Err(e)=background::save_state(&p,&app.bgm_policy_path){return (StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))).into_response();}
+ rt.bgm_policy=p;rt.snap.desired_category=bgm_policy::choose(&rt.bgm_policy,rt.snap.game_time,rt.snap.kill_difference);app.publish(&rt);
+ Json(json!({"ok":true})).into_response()
+}
 async fn profiles_get(State(app):State<Arc<App>>)->Response{
  match load_profiles(&app){Ok(p)=>Json(json!({"profiles":p})).into_response(),Err(e)=>(StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()}
 }
@@ -687,10 +718,12 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let config=Config::load(&std::fs::canonicalize(cfg)?)?;
     let store=config.paths.events_file.as_ref().map(|p|Store::open(p.clone())).transpose().map_err(|e|format!("Events JSONC: {e}"))?;
     let port=config.server.port;
-    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),source:None};
+    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,category:Category::FullGame,desired_category:Category::FullGame,game_time:None,kill_difference:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),source:None};
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
+    let bgm_policy_path=background::sibling_path(&config.paths.shuffle_state,".bgm-policy.json");
+    let bgm_policy=[bgm_policy_path.clone(),background::sibling_path(&bgm_policy_path,".bak")].iter().find_map(|p|std::fs::read_to_string(p).ok().and_then(|s|serde_json::from_str::<bgm_policy::Policy>(&s).ok()).filter(|p|p.valid())).unwrap_or_default();
     let pool_state_path=background::sibling_path(&config.paths.shuffle_state,".events.json");
     let pool_state=PoolState::load(&pool_state_path);
     let volume_path=background::sibling_path(&config.paths.shuffle_state,".volumes.json");let volumes=Volumes::load(&volume_path);
@@ -698,14 +731,14 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or_else(||config.output.clone());
     let source_path=background::sibling_path(&config.paths.shuffle_state,".source.json");
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
-    let app=Arc::new(App{config,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
+    let app=Arc::new(App{config,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
     let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
     #[cfg(windows)] native_audio::spawn(app.clone());
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));
     tokio::spawn(run_resources(app.clone()));
     tokio::spawn(run_delayed(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/profiles",get(profiles_get).post(profiles_set)).route("/api/profiles/preview",axum::routing::post(profiles_preview)).route("/api/rules/preview",axum::routing::post(rule_preview)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/bgm-policy",get(bgm_get).post(bgm_set)).route("/api/profiles",get(profiles_get).post(profiles_set)).route("/api/profiles/preview",axum::routing::post(profiles_preview)).route("/api/rules/preview",axum::routing::post(rule_preview)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).with_graceful_shutdown(async move{while !*shutdown_rx.borrow(){if shutdown_rx.changed().await.is_err(){break;}}}).await?;
     Ok(())
 }
