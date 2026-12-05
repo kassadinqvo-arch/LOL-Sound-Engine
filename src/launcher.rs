@@ -1,6 +1,7 @@
 //! Native Windows first-run launcher. The same EXE runs the isolated engine worker.
 use eframe::egui;
 use serde_json::{Value,json};
+use crate::appearance::{self,Appearance,Layer};
 use std::{path::PathBuf,process::{Child,Command,Stdio},time::{Duration,Instant},io::Write,sync::mpsc};
 use tray_icon::{TrayIcon,TrayIconBuilder,Icon,menu::{Menu,MenuItem,MenuEvent}};
 #[derive(Clone,Copy)]enum TrayAction{Show,Web,Stop,Exit}
@@ -121,10 +122,13 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let custom_title=cfg["launcher"]["custom_title"].as_bool().unwrap_or(true);
  let port_state=crate::background::sibling_path(&root.join("Data").join("shuffle.json"),".port.json");if let Ok(raw)=std::fs::read_to_string(port_state){if let Ok(port)=serde_json::from_str::<u16>(&raw){cfg["server"]["port"]=json!(port);}}
  let port_edit=cfg["server"]["port"].as_u64().unwrap_or(18787) as u16;
+ let state=root.join("Data").join("shuffle.json");let mut appearance=Appearance::load(&state);
+ if !appearance::path(&state).exists(){appearance.theme=if light{"light"}else{"dark"}.into();appearance.style=preset.key().into();let _=appearance.save(&state);}
+ let light=if appearance.linked{appearance.theme=="light"}else{light};let preset=if appearance.linked{Preset::read(&json!(appearance.style))}else{preset};
  let (probe_tx,probe_rx)=mpsc::channel();
  let event_root=PathBuf::from(string(&cfg["paths"]["event_root"]));if !event_root.as_os_str().is_empty()&&event_root.is_relative(){cfg["paths"]["event_root"]=json!(root.join(event_root));}
- let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,asset_doc:None,asset_id:String::new(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
- eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_decorations(!custom_title).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
+ let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,appearance_base:appearance.clone(),appearance,appearance_dirty:false,acrylic_active:false,acrylic_attempt:None,images:crate::native_appearance::Images::default(),asset_doc:None,asset_id:String::new(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
+ eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_decorations(!custom_title).with_transparent(true).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
 }
 fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>)->Result<TrayIcon,Box<dyn std::error::Error>>{
  let menu=Menu::new();let show=MenuItem::new("開啟主視窗",true,None);let web=MenuItem::new("開啟網頁管理面板",true,None);let stop=MenuItem::new("停止音效引擎",true,None);let exit=MenuItem::new("完全退出",true,None);
@@ -137,8 +141,8 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>)->Result<TrayIcon,Box
  }));
  Ok(tray)
 }
-struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>}
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,asset_doc:Option<Value>,asset_id:String,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>,appearance:Option<Appearance>}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,asset_id:String,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 fn string(v:&Value)->String{v.as_str().unwrap_or("").to_owned()}
 impl Launcher{
  fn port(&self)->u16{self.cfg["server"]["port"].as_u64().and_then(|n|u16::try_from(n).ok()).unwrap_or(18787)}
@@ -151,6 +155,11 @@ impl Launcher{
   let ok=response.status().is_success();let v=response.json::<Value>().map_err(|e|e.to_string())?;
   if ok{Ok(v)}else{Err(v["error"].as_str().unwrap_or("操作失敗").into())}
  }
+ fn state_path(&self)->PathBuf{self.root.join("Data").join("shuffle.json")}
+ fn palette(&self)->Palette{let mut p=Palette::new(self.light,self.preset);if let Some([r,g,b])=self.appearance.accent{p.accent=rgb(r,g,b);}p.card=p.card.gamma_multiply(self.appearance.card_opacity);if self.acrylic_active{p.bg=p.bg.gamma_multiply(0.35);p.side=p.side.gamma_multiply(0.55);}p}
+ fn sync_appearance(&mut self,a:Appearance){if self.appearance_dirty||!a.valid(){return;}self.appearance_base=a.clone();self.appearance=a;if self.appearance.linked{self.light=self.appearance.theme=="light";self.preset=Preset::read(&json!(self.appearance.style));}}
+ fn save_appearance(&mut self)->Result<(),String>{if self.appearance.linked{self.appearance.theme=if self.light{"light"}else{"dark"}.into();self.appearance.style=self.preset.key().into();}if !self.appearance.valid(){return Err("外觀設定無效".into());}if self.ready{self.api("/api/appearance",Some(&json!({"expected":self.appearance_base,"appearance":self.appearance})))?;}else{if self.child.is_some(){return Err("請先等待服務就緒".into());}if Appearance::load(&self.state_path())!=self.appearance_base{return Err("外觀已變更，請重新載入".into());}self.appearance.save(&self.state_path())?;}self.appearance_base=self.appearance.clone();self.appearance_dirty=false;self.save_ui()}
+ fn add_wallpaper(&mut self)->Result<(),String>{if self.appearance.layers.len()>=8{return Err("最多八個圖層".into());}let Some(path)=rfd::FileDialog::new().add_filter("背景素材",&["png","jpg","jpeg","webp","mp4","webm"]).pick_file()else{return Ok(())};let ext=path.extension().and_then(|s|s.to_str()).ok_or("未知格式")?;if std::fs::metadata(&path).map_err(|e|e.to_string())?.len()>appearance::MAX_MEDIA as u64{return Err("檔案上限 64 MiB".into());}if matches!(ext.to_ascii_lowercase().as_str(),"mp4"|"webm")&&self.appearance.layers.iter().any(|l|appearance::is_video(&l.id)){return Err("最多一個影片圖層".into());}let bytes=std::fs::read(&path).map_err(|e|e.to_string())?;let id=appearance::add(&self.state_path(),ext,&bytes)?;self.appearance.layers.push(Layer{id,..Default::default()});self.appearance_dirty=true;Ok(())}
  fn pick_assets(&mut self,folder:bool)->Result<(),String>{
   let doc=self.api("/api/preview/event-document",None)?;if doc["error"].is_string(){return Err("請先修復 Events.jsonc".into());}
   let root=PathBuf::from(string(&self.cfg["paths"]["event_root"])).canonicalize().map_err(|e|e.to_string())?;
@@ -183,7 +192,7 @@ impl Launcher{
  }
  fn probe(&mut self,ctx:&egui::Context){
   while let Ok(p)=self.probe_rx.try_recv(){self.probe_busy=false;if self.child.as_ref().map(Child::id)!=Some(p.pid){continue;}
-   self.ready=p.ready;if p.ready{self.snapshot=p.snapshot;if !self.master_dirty{self.master=p.master.or(self.master);}if self.open_when_ready{self.open_when_ready=false;self.launch_browser();}}
+   self.ready=p.ready;if p.ready{if let Some(a)=p.appearance{self.sync_appearance(a);}self.snapshot=p.snapshot;if !self.master_dirty{self.master=p.master.or(self.master);}if self.open_when_ready{self.open_when_ready=false;self.launch_browser();}}
   }
   if self.child.is_none(){self.ready=false;return;}
   if self.open_when_ready&&self.started_at.is_some_and(|t|t.elapsed()>Duration::from_secs(15))&&!self.ready{self.open_when_ready=false;self.status="本機服務未就緒，請查看 Data/engine.log".into();}
@@ -196,7 +205,7 @@ impl Launcher{
    let ready=get("/api/health").is_some_and(|v|v["engine"]=="lol-sound-engine"&&v["pid"].as_u64()==Some(pid as u64));
    let snapshot=if ready{get("/api/background-preview").unwrap_or(Value::Null)}else{Value::Null};
    let master=if ready{get("/api/volumes").and_then(|v|v["master"].as_f64())}else{None};
-   let _=tx.send(Probe{pid,ready,snapshot,master});ctx.request_repaint();
+   let appearance=if ready{get("/api/appearance").and_then(|v|serde_json::from_value(v).ok())}else{None};let _=tx.send(Probe{pid,ready,snapshot,master,appearance});ctx.request_repaint();
   });
  }
  fn failure_text(&self)->String{
@@ -313,7 +322,8 @@ fn resize_edges(ctx:&egui::Context){
 }
 
 impl eframe::App for Launcher{
- fn update(&mut self,ctx:&egui::Context,_:&mut eframe::Frame){
+ fn clear_color(&self,_:&egui::Visuals)->[f32;4]{if self.acrylic_active{[0.,0.,0.,0.]}else{let c=Palette::new(self.light,self.preset).bg;[c.r() as f32/255.,c.g() as f32/255.,c.b() as f32/255.,1.]}}
+ fn update(&mut self,ctx:&egui::Context,frame:&mut eframe::Frame){
   while let Ok(action)=self.tray_rx.try_recv(){match action{
    TrayAction::Show=>{ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Focus);},
    TrayAction::Web=>self.open_web(),TrayAction::Stop=>{self.stop();self.status="引擎已停止".into();},
@@ -323,7 +333,9 @@ impl eframe::App for Launcher{
   if self.child.as_mut().is_some_and(|c|c.try_wait().ok().flatten().is_some()){self.child=None;self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.status=self.failure_text();}
   self.probe(ctx);
   ctx.request_repaint_after(Duration::from_millis(350));
-  let p=Palette::new(self.light,self.preset);
+  let acrylic=(self.appearance.acrylic,self.light);
+  if self.acrylic_attempt!=Some(acrylic){self.acrylic_attempt=Some(acrylic);match crate::native_appearance::acrylic(frame,acrylic.0,acrylic.1){Ok(())=>self.acrylic_active=acrylic.0,Err(e)=>{self.acrylic_active=false;if acrylic.0{self.status=e;}}}}
+  let p=self.palette();p.style(ctx,self.light);
   if self.custom_title{title_bar(ctx,p);}
   egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
@@ -338,7 +350,8 @@ impl eframe::App for Launcher{
    });muted(ui,p,&self.status);
   });
   egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(18))).show(ctx,|ui|{
-   backdrop(ui,p);
+   if !self.acrylic_active{backdrop(ui,p);}
+   let state=self.state_path();self.images.paint(ui,&state,&self.appearance);
    egui::ScrollArea::vertical().id_salt(("page",self.page as u8)).auto_shrink([false,false]).show(ui,|ui|{
     let running=self.child.is_some();
     match self.page{
@@ -412,12 +425,31 @@ impl eframe::App for Launcher{
       section(ui,p,"視窗標題列","自訂標題列與主題一致；可切回 Windows 原生標題列。",|ui|{if toggle(ui,p,&mut self.custom_title,"使用自訂標題列").changed(){ctx.send_viewport_cmd(egui::ViewportCommand::Decorations(!self.custom_title));}});
       section(ui,p,"主題","EXE 主題會保存於本機 Settings.jsonc。",|ui|{
        let before=self.light;ui.horizontal(|ui|{ui.selectable_value(&mut self.light,false,"深色主題");ui.selectable_value(&mut self.light,true,"淺色主題");});
-       if before!=self.light{Palette::new(self.light,self.preset).style(ctx,self.light);}
-       if let Some(next)=style_preview(ui,self.light,self.preset){self.preset=next;Palette::new(self.light,self.preset).style(ctx,self.light);}
+       if before!=self.light{self.appearance_dirty=true;Palette::new(self.light,self.preset).style(ctx,self.light);}
+       if let Some(next)=style_preview(ui,self.light,self.preset){self.preset=next;self.appearance_dirty=true;Palette::new(self.light,self.preset).style(ctx,self.light);}
        if self.preset==Preset::Hextech{muted(ui,p,"海克斯使用固定深色配色；其他風格可切換深淺。");}
-       if primary(ui,p,"保存外觀",true).clicked(){if running{self.sync_live();}self.status=match self.save_ui(){Ok(())=>"外觀已保存".into(),Err(e)=>e};}
+       if primary(ui,p,"保存外觀",true).clicked(){self.status=match self.save_appearance(){Ok(())=>"外觀已保存並同步".into(),Err(e)=>e};}
       });
-      section(ui,p,"背景","Glass 使用應用程式內半透明卡片與漸層背景。自訂圖片、影片仍待開發。",|ui|{muted(ui,p,"原生 Glass 不是 Windows Acrylic 桌面模糊；不影響音效引擎。");});
+      section(ui,p,"透明度與強調色","Windows 11 Acrylic 由 DWM 提供，失敗時保留原本不透明介面。",|ui|{
+       if toggle(ui,p,&mut self.appearance.linked,"EXE 與網頁主題同步").changed(){self.appearance_dirty=true;}
+       if toggle(ui,p,&mut self.appearance.acrylic,"Windows Acrylic 毛玻璃").changed(){self.appearance_dirty=true;}
+       if ui.add(egui::Slider::new(&mut self.appearance.card_opacity,0.15..=1.).text("卡片不透明度")).changed(){self.appearance_dirty=true;}
+       let mut custom=self.appearance.accent.is_some();if toggle(ui,p,&mut custom,"自訂強調色").changed(){self.appearance.accent=custom.then_some([p.accent.r(),p.accent.g(),p.accent.b()]);self.appearance_dirty=true;}
+       if let Some(mut color)=self.appearance.accent{if ui.color_edit_button_srgb(&mut color).changed(){self.appearance.accent=Some(color);self.appearance_dirty=true;}}
+       if ui.button("重新載入共用設定").clicked(){self.appearance_dirty=false;let a=Appearance::load(&self.state_path());self.sync_appearance(a);}
+      });
+      section(ui,p,"背景圖層","本機圖片即時預覽；影片圖層目前由網頁管理面板播放。",|ui|{
+       if primary(ui,p,"新增圖片／影片",true).clicked(){self.status=match self.add_wallpaper(){Ok(())=>"背景素材已加入".into(),Err(e)=>e};}
+       let mut remove=None;let mut up=None;let mut changed=false;
+       for (i,l) in self.appearance.layers.iter_mut().enumerate(){ui.group(|ui|{ui.horizontal_wrapped(|ui|{ui.label(if appearance::is_video(&l.id){"影片圖層（網頁）"}else{"圖片圖層"});if ui.button("上移").clicked(){up=Some(i);}if ui.button("移除").clicked(){remove=Some(i);}});
+        egui::ComboBox::from_id_salt(("wall_fit",i)).selected_text(&l.fit).show_ui(ui,|ui|{for mode in ["cover","contain","stretch","original"]{changed|=ui.selectable_value(&mut l.fit,mode.to_owned(),mode).changed();}});
+        changed|=ui.add(egui::Slider::new(&mut l.opacity,0.0..=1.).text("透明度")).changed();changed|=ui.add(egui::Slider::new(&mut l.rotation,-180.0..=180.).text("旋轉")).changed();for (label,v) in ["上","右","下","左"].into_iter().zip(l.crop.iter_mut()){changed|=ui.add(egui::Slider::new(v,0.0..=0.45).text(format!("{label}裁切"))).changed();}
+        changed|=toggle(ui,p,&mut l.flip_x,"水平翻轉").changed();changed|=toggle(ui,p,&mut l.flip_y,"垂直翻轉").changed();
+       });}
+       if let Some(i)=remove{self.appearance.layers.remove(i);changed=true;}else if let Some(i)=up.filter(|i|*i>0){self.appearance.layers.swap(i,i-1);changed=true;}
+       changed|=toggle(ui,p,&mut self.appearance.video_muted,"背景影片靜音（網頁）").changed();changed|=ui.add(egui::Slider::new(&mut self.appearance.video_volume,0.0..=1.).text("影片獨立音量")).changed();self.appearance_dirty|=changed;
+       if primary(ui,p,"保存所有外觀",true).clicked(){self.status=match self.save_appearance(){Ok(())=>"外觀已保存並同步".into(),Err(e)=>e};}
+      });
      },
      Page::Advanced=>{
       heading(ui,p,"進階設定","管理本機服務、視窗行為及設定保存。");

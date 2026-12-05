@@ -17,6 +17,7 @@ use volumes::{Volumes,Edit as VolumeEdit};
 #[cfg(windows)] mod native_audio;
 #[cfg(windows)] mod launcher;
 #[cfg(windows)] mod brand_icon;
+#[cfg(windows)] mod native_appearance;
 use std::sync::atomic::{AtomicBool,AtomicU16,Ordering};
 use event_store::{Store,SaveError};
 use catalog::Catalog;
@@ -817,7 +818,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
       let current=router.clone();let mut serving=tokio::spawn(async move{axum::serve(listener,current).await});
       tokio::select!{
        result=&mut serving=>{result??;break;},
-       next=listener_rx.recv()=>{serving.abort();let _=serving.await;match next{Some(l)=>{listener=l;},None=>break;}},
+       next=listener_rx.recv()=>{serving.abort();let _=serving.await;match next{Some(l)=>{listener=l;},None=>break,}},
        _=shutdown_rx.changed()=>{serving.abort();let _=serving.await;break;}
       }
     }

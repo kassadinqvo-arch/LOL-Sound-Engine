@@ -1,0 +1,47 @@
+//! Native renderer for local images and Windows 11 system Acrylic.
+use crate::appearance::{self,Appearance,Layer};
+use eframe::egui;
+use raw_window_handle::{HasWindowHandle,RawWindowHandle};
+use std::{collections::HashMap,path::Path,ffi::c_void};
+#[link(name="dwmapi")]
+extern "system"{
+ fn DwmSetWindowAttribute(hwnd:*mut c_void,attribute:u32,data:*const c_void,len:u32)->i32;
+ fn DwmExtendFrameIntoClientArea(hwnd:*mut c_void,margins:*const Margins)->i32;
+}
+#[repr(C)]struct Margins{left:i32,right:i32,top:i32,bottom:i32}
+pub fn acrylic(frame:&eframe::Frame,enabled:bool,light:bool)->Result<(),String>{
+ let handle=frame.window_handle().map_err(|e|e.to_string())?;let RawWindowHandle::Win32(h)=handle.as_raw()else{return Err("not a Windows window".into());};
+ let hwnd=h.hwnd.get() as *mut c_void;let backdrop:i32=if enabled{3}else{1};let dark:i32=if light{0}else{1};
+ let margins=if enabled{-1}else{0};let m=Margins{left:margins,right:margins,top:margins,bottom:margins};
+ // Public DWM attributes: system backdrop type 38, dark mode 20, transient window = desktop acrylic.
+ let hr=unsafe{let _=DwmSetWindowAttribute(hwnd,20,&dark as *const i32 as *const c_void,4);let a=DwmSetWindowAttribute(hwnd,38,&backdrop as *const i32 as *const c_void,4);if a<0{a}else{DwmExtendFrameIntoClientArea(hwnd,&m)}};
+ if hr<0{return Err(format!("DWM backdrop unavailable (0x{:08X})",hr as u32));}Ok(())
+}
+#[derive(Default)]pub struct Images{textures:HashMap<String,Option<egui::TextureHandle>>}
+impl Images{
+ pub fn paint(&mut self,ui:&egui::Ui,state:&Path,a:&Appearance){
+  self.textures.retain(|id,_|a.layers.iter().any(|l|&l.id==id));
+  let rect=ui.max_rect();let painter=ui.painter().with_clip_rect(rect);
+  for l in &a.layers{
+   if appearance::is_video(&l.id){continue;}
+   let tex=self.textures.entry(l.id.clone()).or_insert_with(||{
+    let path=appearance::asset(state,&l.id)?;
+    let reader=image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
+    let (w,h)=reader.into_dimensions().ok()?;if w==0||h==0||w as u64*h as u64>32_000_000{return None;}
+    let img=image::open(appearance::asset(state,&l.id)?).ok()?.thumbnail(2560,2560).to_rgba8();
+    let size=[img.width() as usize,img.height() as usize];Some(ui.ctx().load_texture(&l.id,egui::ColorImage::from_rgba_unmultiplied(size,img.as_raw()),egui::TextureOptions::LINEAR))
+   });
+   if let Some(tex)=tex{paint_layer(&painter,rect,tex,l);}
+  }
+ }
+}
+fn paint_layer(p:&egui::Painter,r:egui::Rect,t:&egui::TextureHandle,l:&Layer){
+ let size=t.size_vec2();if size.x<=0.||size.y<=0.||r.width()<=0.||r.height()<=0.{return;}
+ let [top,right,bottom,left]=l.crop;let natural=egui::vec2(size.x*(1.-left-right),size.y*(1.-top-bottom));
+ let scale=match l.fit.as_str(){"contain"=>(r.width()/natural.x).min(r.height()/natural.y),"cover"=>(r.width()/natural.x).max(r.height()/natural.y),"original"=>1.,_=>1.};
+ let dest=if l.fit=="stretch"{r.size()}else{natural*scale};let q=egui::Rect::from_center_size(r.center(),dest);let center=q.center();let angle=l.rotation.to_radians();let (sin,cos)=angle.sin_cos();
+ let mut u=[left,1.-right];let mut v=[top,1.-bottom];if l.flip_x{u.swap(0,1);}if l.flip_y{v.swap(0,1);}
+ let mut mesh=egui::Mesh::with_texture(t.id());let color=egui::Color32::from_white_alpha((l.opacity*255.).round()as u8);
+ for (pos,uv) in [(q.left_top(),egui::pos2(u[0],v[0])),(q.right_top(),egui::pos2(u[1],v[0])),(q.right_bottom(),egui::pos2(u[1],v[1])),(q.left_bottom(),egui::pos2(u[0],v[1]))]{let d=pos-center;let pos=center+egui::vec2(d.x*cos-d.y*sin,d.x*sin+d.y*cos);mesh.vertices.push(egui::epaint::Vertex{pos,uv,color});}
+ mesh.add_triangle(0,1,2);mesh.add_triangle(0,2,3);p.add(egui::Shape::mesh(mesh));
+}

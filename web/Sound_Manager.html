@@ -93,9 +93,9 @@ button{min-height:40px;padding:10px 16px}
 const $=id=>document.getElementById(id);
 function theme(value){document.documentElement.dataset.theme=value;$('themeToggle').textContent=value==='light'?'深色主題':'淺色主題';try{localStorage.setItem('lse.theme',value);}catch{}}
 let initialTheme='dark';try{initialTheme=localStorage.getItem('lse.theme')==='light'?'light':'dark';}catch{}theme(initialTheme);
-$('themeToggle').onclick=()=>theme(document.documentElement.dataset.theme==='light'?'dark':'light');
+$('themeToggle').onclick=()=>{const next=document.documentElement.dataset.theme==='light'?'dark':'light';theme(next);if(typeof appearanceDoc!=='undefined'&&appearanceDoc?.linked&&!appearanceDirty)saveLinkedTheme({theme:next});};
 function stylePreset(value){if(!['soft','solid','glass','minimal','hextech'].includes(value))value='soft';document.documentElement.dataset.style=value;$('stylePreset').value=value;$('themeToggle').disabled=value==='hextech';try{localStorage.setItem('lse.style',value);}catch{}}
-let savedStyle='soft';try{savedStyle=localStorage.getItem('lse.style')||'soft';}catch{}stylePreset(savedStyle);$('stylePreset').onchange=()=>stylePreset($('stylePreset').value);
+let savedStyle='soft';try{savedStyle=localStorage.getItem('lse.style')||'soft';}catch{}stylePreset(savedStyle);$('stylePreset').onchange=()=>{const next=$('stylePreset').value;stylePreset(next);if(typeof appearanceDoc!=='undefined'&&appearanceDoc?.linked&&!appearanceDirty)saveLinkedTheme({style:next});};
 const tabs=[['overview','總覽'],['main','MAIN'],['exception','EXCEPTION'],['background','BACKGROUND'],['events','事件管理'],['handoff','音效交接'],['appearance','外觀設定'],['advanced','進階設定'],['diagnostics','診斷']];
 function switchTab(name){for(const [id,label] of tabs){$(id).hidden=id!==name;document.querySelector('[data-tab="'+id+'"]').classList.toggle('active',id===name);}}
 for(const [id,label] of tabs){const b=document.createElement('button');b.dataset.tab=id;const number=document.createElement('span');number.className='nav-index';number.textContent=String(tabs.findIndex(t=>t[0]===id)+1).padStart(2,'0');const name=document.createElement('span');name.textContent=label;b.append(number,name);b.onclick=()=>switchTab(id);$('nav').append(b);}switchTab('overview');$('gotoAdvanced').onclick=()=>switchTab('advanced');
@@ -202,6 +202,7 @@ btn($('bgPolicy'),'載入七分類設定',()=>loadBgmPolicy().catch(e=>$('eventR
 
 let appearanceDoc=null,appearanceDirty=false,wallpaperKey='',appearanceDraft=null;
 const wall=el('div');wall.id='wallpaper';document.body.prepend(wall);
+async function saveLinkedTheme(change){try{const next={...appearanceDoc,...change};await request('/api/appearance',{expected:appearanceDoc,appearance:next});appearanceDoc=next;showAppearance(next);}catch(e){$('eventResult').textContent=String(e);await loadAppearance();}}
 function showAppearance(a){
  if(a.linked){theme(a.theme);stylePreset(a.style);}
  if(a.accent)document.documentElement.style.setProperty('--accent','rgb('+a.accent.join(',')+')');else document.documentElement.style.removeProperty('--accent');
