@@ -80,7 +80,10 @@ pub struct Definition{
 #[serde(deny_unknown_fields)]
 pub struct Catalog{pub events:BTreeMap<String,Definition>}
 fn lexical(p:&Path)->bool{!p.as_os_str().is_empty()&&!p.components().any(|c|matches!(c,Component::ParentDir))&&(!p.has_root()||p.is_absolute())}
-fn valid_mp3(p:&Path)->bool{p.extension().and_then(|x|x.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("mp3"))}
+pub fn valid_mp3(p:&Path)->bool{p.extension().and_then(|x|x.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("mp3"))}
+pub fn selected_path(root:&Path,path:&Path)->Option<PathBuf>{
+ if !lexical(path){return None;}if path.is_absolute(){return path.canonicalize().ok();}inside(root,path)
+}
 fn inside(root:&Path,path:&Path)->Option<PathBuf>{
  if !lexical(path){return None;}let full=root.join(path);let full=full.canonicalize().ok()?;full.starts_with(root).then_some(full)
 }
@@ -111,8 +114,9 @@ impl Catalog{
   for (id,d) in &self.events{
    if !matches!(d.audio.mode,Mode::Folder|Mode::Mixed){continue;}
    let p=d.audio.folder_path.as_ref().ok_or("missing folder")?;
-   // Absolute overrides must already exist; never create outside chosen root.
-   let relative=if p.is_absolute(){p.strip_prefix(&root).map_err(|_|format!("Outside root: {id}"))?}else{p.as_path()};
+   // Explicit absolute directories may be anywhere, but are never auto-created.
+   if p.is_absolute(){if !p.is_dir(){return Err(format!("Configured folder unavailable: {id}"));}continue;}
+   let relative=p.as_path();
    let mut dir=root.clone();
    for part in relative.components(){match part{Component::Normal(n)=>{dir.push(n);if !dir.exists(){fs::create_dir(&dir).map_err(|e|e.to_string())?;}dir=dir.canonicalize().map_err(|e|e.to_string())?;if !dir.starts_with(&root)||!dir.is_dir(){return Err(format!("Unsafe folder: {id}"));}},Component::CurDir=>{},_=>return Err(format!("Unsafe folder: {id}"))}}
    created.push(id.clone());
@@ -124,9 +128,9 @@ impl Catalog{
   let Ok(root)=root.canonicalize() else{return vec![]};
   let mut out=Vec::new();
   if matches!(d.audio.mode,Mode::Folder|Mode::Mixed){
-   if let Some(dir)=d.audio.folder_path.as_deref().and_then(|p|inside(&root,p)){scan(&root,&dir,d.audio.recursive,0,&mut out);}
+   if let Some(dir)=d.audio.folder_path.as_deref().and_then(|p|selected_path(&root,p)){scan(&dir,&dir,d.audio.recursive,0,&mut out);}
   }
-  if matches!(d.audio.mode,Mode::Files|Mode::Mixed){for p in &d.audio.file_paths{if let Some(p)=inside(&root,p).filter(|p|p.is_file()&&valid_mp3(p)){out.push(p);}}}
+  if matches!(d.audio.mode,Mode::Files|Mode::Mixed){for p in &d.audio.file_paths{if let Some(p)=selected_path(&root,p).filter(|p|p.is_file()&&valid_mp3(p)){out.push(p);}}}
   out.sort();out.dedup();out
  }
  pub fn sound(&self,id:&str,files:&[PathBuf],bags:&mut HashMap<String,ShuffleBag>,cursors:&mut HashMap<String,usize>)->Option<Sound>{

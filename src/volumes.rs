@@ -16,7 +16,7 @@ impl Volumes{
  }
  pub fn load(p:&Path)->Self{[p.to_path_buf(),crate::background::sibling_path(p,".bak")].iter().find_map(|p|std::fs::read_to_string(p).ok().and_then(|s|serde_json::from_str::<Self>(&s).ok()).filter(Self::valid)).unwrap_or_default()}
 }
-pub fn file_key(root:&Path,file:&Path)->Option<String>{let root=root.canonicalize().ok()?;let file=file.canonicalize().ok()?;Some(file.strip_prefix(root).ok()?.to_str()?.replace('\\',"/"))}
+pub fn file_key(root:&Path,file:&Path)->Option<String>{let root=root.canonicalize().ok()?;let file=file.canonicalize().ok()?;Some(file.strip_prefix(&root).unwrap_or(&file).to_str()?.replace('\\',"/"))}
 #[derive(Deserialize)]
 #[serde(tag="scope",rename_all="snake_case",deny_unknown_fields)]
 pub enum Edit{Master{volume:f64},Track{channel:String,volume:f64},Event{name:String,volume:f64},File{name:String,file:String,volume:f64}}

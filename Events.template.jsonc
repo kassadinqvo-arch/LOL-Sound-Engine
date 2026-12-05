@@ -1,0 +1,5 @@
+{
+  // 正式事件表：將你的 Events.jsonc 放在 EXE 同一目錄。
+  // 尚未匯入 Kill Sound 規則時，不會觸發任何 MAIN / EXCEPTION 事件。
+  "events": {}
+}

@@ -55,3 +55,10 @@ pub enum SaveError{Conflict,Invalid(String),Io(String)}
   assert!(matches!(s.save(a,b),Err(SaveError::Conflict)));fs::write(&p,"broken").unwrap();assert!(s.refresh().events.is_empty());assert!(s.error.is_some());assert!(s.save("broken",b).is_ok());assert_eq!(read(&sidecar(&p,".bak")).unwrap(),b);fs::remove_dir_all(dir).unwrap();
  }
 }
+
+pub fn import_document(source:&Path,target:&Path)->Result<usize,String>{
+ let raw=read(source)?;let c=Catalog::parse(&raw)?;
+ if target.exists(){let old=read(target)?;if old==raw{return Ok(c.events.len());}let backup=sidecar(target,&format!(".before-import-{}.bak",uuid::Uuid::new_v4()));replace(&backup,&old)?;if Catalog::parse(&old).is_ok(){replace(&sidecar(target,".bak"),&old)?;}}
+ replace(target,&raw)?;Ok(c.events.len())
+}
+#[cfg(test)]mod import_tests{use super::*;#[test]fn rejects_invalid_and_preserves_comments(){let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir(&dir).unwrap();let target=dir.join("Events.jsonc");let src=dir.join("input.jsonc");fs::write(&target,"{\"events\":{}}").unwrap();fs::write(&src,"bad").unwrap();assert!(import_document(&src,&target).is_err());assert_eq!(read(&target).unwrap(),"{\"events\":{}}");let raw="{// imported\n\"events\":{}}";fs::write(&src,raw).unwrap();assert_eq!(import_document(&src,&target).unwrap(),0);assert_eq!(read(&target).unwrap(),raw);fs::remove_dir_all(dir).unwrap();}}

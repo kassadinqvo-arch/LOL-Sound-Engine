@@ -410,15 +410,15 @@ async fn port_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<P
 async fn asset_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<AssetEdit>)->Response{
  if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
  let Some(root)=app.config.paths.event_root.as_ref().and_then(|p|p.canonicalize().ok())else{return StatusCode::BAD_REQUEST.into_response()};
- // Native file grants are confined to the selected event root; do not accept external symlinks.
+ // Explicit absolute media paths are supported; relative paths remain root-confined.
  let paths=edit.audio["file_paths"].as_array().into_iter().flatten().chain(edit.audio.get("folder_path").filter(|v|!v.is_null()));
- for v in paths{let Some(path)=v.as_str()else{return StatusCode::BAD_REQUEST.into_response()};if !root.join(path).canonicalize().ok().is_some_and(|p|p.starts_with(&root)){return (StatusCode::BAD_REQUEST,Json(json!({"error":"Selected path must exist inside audio root"}))).into_response();}}
+ for v in paths{let Some(path)=v.as_str()else{return StatusCode::BAD_REQUEST.into_response()};if catalog::selected_path(&root,std::path::Path::new(path)).is_none(){return (StatusCode::BAD_REQUEST,Json(json!({"error":"Selected path must exist; relative paths must stay inside audio root"}))).into_response();}}
  let raw=match jsonc_edit::audio(&edit.expected,&edit.id,&edit.audio){Ok(s)=>s,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()};
  let mut guard=app.event_store.lock().await;let Some(store)=guard.as_mut()else{return StatusCode::NOT_FOUND.into_response()};
  match store.save(&edit.expected,&raw){Ok(())=>{let c=store.refresh();drop(guard);refresh_resources(&app,c,true).await;Json(json!({"ok":true})).into_response()},Err(SaveError::Conflict)=>(StatusCode::CONFLICT,Json(json!({"error":"File changed; reload"}))).into_response(),Err(SaveError::Invalid(e)|SaveError::Io(e))=>(StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()}
 }
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
-    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.port(),"pid":std::process::id()}))
+    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"port":app.port(),"pid":std::process::id()}))
 }
 async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
 async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html,include_str!("../web/Sound_Player.html")).await }
@@ -644,10 +644,11 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
                 }
             }
             if requested_file.is_some()&&selected.is_none(){return StatusCode::NOT_FOUND.into_response();}
+            let from_catalog=selected.is_some();
             let Some(sound)=selected.or_else(||app.config.event_sounds.get(&name).cloned()) else{return (StatusCode::NOT_FOUND,Json(json!({"ok":false,"reason":"UNKNOWN_SOUND"}))).into_response()};
             let Ok(root)=tokio::fs::canonicalize(root).await else{return StatusCode::NOT_FOUND.into_response()};
             let Ok(file)=tokio::fs::canonicalize(root.join(&sound.file)).await else{return StatusCode::NOT_FOUND.into_response()};
-            if !file.starts_with(&root)||!file.is_file(){return StatusCode::FORBIDDEN.into_response();}
+            if (!from_catalog&&!file.starts_with(&root))||!file.is_file()||!catalog::valid_mp3(&file){return StatusCode::FORBIDDEN.into_response();}
             let mut rt=app.runtime.lock().await;
             if channel==Channel::Main{rt.pending_cross=None;}
             if let Some(level6)=auto_mode{
@@ -671,10 +672,10 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
 }
 async fn event_audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,req:Request)->Response{
     let Some(file)=app.runtime.lock().await.mixer.file(&id) else{return StatusCode::NOT_FOUND.into_response()};
-    let Some(root)=app.config.paths.event_root.as_ref() else{return StatusCode::NOT_FOUND.into_response()};
-    let Ok(root)=tokio::fs::canonicalize(root).await else{return StatusCode::NOT_FOUND.into_response()};
+    // Only a server-selected active playback ID can resolve a file. Catalog
+    // selections may be explicit absolute paths; never accept a URL file path.
     let Ok(file)=tokio::fs::canonicalize(file).await else{return StatusCode::NOT_FOUND.into_response()};
-    if !file.starts_with(&root){return StatusCode::FORBIDDEN.into_response();}
+    if !file.is_file()||!catalog::valid_mp3(&file){return StatusCode::FORBIDDEN.into_response();}
     match ServeFile::new(file).oneshot(req).await{Ok(r)=>r.map(Body::new).into_response(),Err(_)=>StatusCode::INTERNAL_SERVER_ERROR.into_response()}
 }
 async fn ws(State(app):State<Arc<App>>,headers:HeaderMap,upgrade:WebSocketUpgrade)->Response{

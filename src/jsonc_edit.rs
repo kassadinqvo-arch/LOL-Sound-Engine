@@ -15,3 +15,35 @@ impl Parser<'_>{
 }
 pub fn audio(raw:&str,id:&str,audio:&Value)->Result<String,String>{crate::catalog::parse_jsonc(raw)?;let mut p=Parser{s:raw,i:if raw.starts_with('\u{feff}'){3}else{0}};let root=p.node(0)?;let n=root.fields.get("events").and_then(|x|x.fields.get(id)).and_then(|x|x.fields.get("audio")).ok_or("unknown event audio")?;let body=serde_json::to_string_pretty(audio).map_err(|e|e.to_string())?;Ok(format!("{}{}{}",&raw[..n.start],body,&raw[n.end..]))}
 #[cfg(test)]mod tests{#[test]fn comments_elsewhere(){let raw=r#"{"events":{"A":{"audio":{"mode":"files"}},/* keep */"B":{"audio":{"mode":"files"}}}}"#;let n=super::audio(raw,"A",&serde_json::json!({"mode":"folder","folder_path":"音效"})).unwrap();assert!(n.contains("/* keep */"));assert_eq!(crate::catalog::parse_jsonc(&n).unwrap()["events"]["A"]["audio"]["mode"],"folder");}}
+
+// Apply changed leaf values only. Unchanged values, comments, key order and
+// unknown properties remain as authored. Insert missing object keys in place.
+fn merge_value(raw:&str,path:&[String],value:&Value)->Result<String,String>{
+ let parsed=crate::catalog::parse_jsonc(raw)?;
+ let current=path.iter().try_fold(&parsed,|v,k|v.get(k));
+ if current==Some(value){return Ok(raw.to_owned());}
+ if let (Some(Value::Object(_)),Value::Object(map))=(current,value){
+  let mut out=raw.to_owned();for (k,v) in map{let mut next=path.to_vec();next.push(k.clone());out=merge_value(&out,&next,v)?;}return Ok(out);
+ }
+ let mut p=Parser{s:raw,i:if raw.starts_with('\u{feff}'){3}else{0}};let root=p.node(0)?;
+ let node=path.iter().try_fold(&root,|v,k|v.fields.get(k));
+ let body=serde_json::to_string_pretty(value).map_err(|e|e.to_string())?;
+ if let Some(n)=node{return Ok(format!("{}{}{}",&raw[..n.start],body,&raw[n.end..]));}
+ let (key,parent)=path.split_last().ok_or("missing root")?;
+ let n=parent.iter().try_fold(&root,|v,k|v.fields.get(k)).ok_or("missing parent")?;
+ let end=n.end.checked_sub(1).ok_or("invalid parent")?;
+ if raw.as_bytes().get(end)!=Some(&b'}'){return Err("parent is not an object".into());}
+ let sep=if n.fields.is_empty(){""}else{","};let key=serde_json::to_string(key).map_err(|e|e.to_string())?;
+ Ok(format!("{}{sep}\n  {key}: {body}\n{}",&raw[..end],&raw[end..]))
+}
+pub fn save_settings(path:&std::path::Path,value:&Value)->Result<(),String>{
+ use std::{fs,io::Write};
+ let old=match fs::read_to_string(path){Ok(raw)=>Some(raw),Err(e)if e.kind()==std::io::ErrorKind::NotFound=>None,Err(e)=>return Err(e.to_string())};
+ let out=if let Some(raw)=&old{merge_value(raw,&[],value)?}else{serde_json::to_string_pretty(value).map_err(|e|e.to_string())?};
+ if old.as_ref()==Some(&out){return Ok(());}
+ crate::catalog::parse_jsonc(&out)?;
+ let tmp=crate::background::sibling_path(path,&format!(".{}.tmp",uuid::Uuid::new_v4()));
+ let result=(||->std::io::Result<()>{let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;f.write_all(out.as_bytes())?;f.sync_all()?;drop(f);if let Some(raw)=&old{fs::write(crate::background::sibling_path(path,".bak"),raw)?;}fs::rename(&tmp,path)})();
+ if result.is_err(){let _=fs::remove_file(tmp);}result.map_err(|e|e.to_string())
+}
+#[cfg(test)]mod setting_tests{use super::*;#[test]fn settings_keep_comments_and_insert(){let raw="{// root\n\"paths\":{\"event_root\":\"A\" /* folder */}, // keep\n\"server\":{\"port\":18787}}";let out=merge_value(raw,&[],&serde_json::json!({"paths":{"event_root":"B","bgm_default":"C"},"server":{"port":18787},"launcher":{"theme":"dark"}})).unwrap();assert!(out.contains("/* folder */"));assert!(out.contains("// keep"));assert_eq!(crate::catalog::parse_jsonc(&out).unwrap()["paths"]["bgm_default"],"C");}}

@@ -1,99 +1,26 @@
-# LOL Sound Engine
+# LOL Sound Engine 1.0 RC1
 
-**A local, event-driven audio automation engine for League of Legends streamers using OBS Studio.**
+Windows x64 可攜式 Rust 音效引擎。這是正式版候選核心，不包含尚未提供的個人 Kill Sound 規則。正式驗收須確認 Windows、實際對局與規則相容性。
 
-> Development status: **Planning / pre-alpha.** This repository describes the intended Rust implementation. The new engine, compatibility layer, and Windows builds have not yet been released or validated.
+## 使用方式
+1. 解壓縮完整程式包，執行 LOL_Sound_Engine.exe。
+2. 音效資源：選擇音效總目錄，七種 BGM 可各自指定資料夾；選擇 game.cfg 以唯讀方式取得遊戲音樂音量。
+3. 在 EXE 同一資料夾放入 Events.jsonc，或在音效資源匯入。新安裝建立空白事件表，不會播放範例事件；現有規則不會覆蓋。Events.example.jsonc 只是語法示例。
+4. 事件來源：預設 Riot 2999；可選既有自訂 API Manager，後者須自行運行。
+5. 音訊輸出：WASAPI、OBS 或雙輸出。預設 OBS 播放網址 http://127.0.0.1:18787/player（若啟用 OBS）；網頁管理 http://127.0.0.1:18787/。避免雙重收音。
+6. 啟動引擎。規則檔可熱更新，無效編輯保留最近有效規則。匯入規則前停止引擎。
+7. 更新 EXE 前完全退出；保留 Settings.jsonc、Events.jsonc、Data 及個人音效素材。不要同時啟用舊 Python 音效伺服器。
 
-## 專案用途 | Purpose
+## 設定
+- Events.jsonc：事件定義、觸發條件、優先級、時間、音量及素材。
+- Settings.jsonc：路徑、API、輸出與 Port；介面保存保留未修改欄位與註解。
+- Data：音量、交接、BGM、外觀、歷史及 engine.log。
+- 個別事件支援相對路徑及明確指定的絕對 MP3／資料夾；相對路徑不得跳出音效總目錄，絕對資料夾須已存在。
+- 12/22/32 分鐘戰況自動規則預設關閉，尚待使用者確認門檻。
+- ViMa 將另行改版；保留生命週期 API，未宣稱舊版全面相容。
+- 暫保留 18787，不變更舊版 8787。Python 相容層仍是選用，需確認實際呼叫契約。
 
-LOL Sound Engine 是為英雄聯盟實況設計的本機音效自動化系統。透過 Live Client Data API 提供的遊戲事件，自動管理事件音效、人物語音及整局背景音樂，並透過 OBS Browser Source 輸出，讓實況主可以使用 OBS 原有的混音、監聽及直播音軌功能。
+## 驗證
+CI 編譯、功能測試、封裝及掃描通過後產生 Windows ZIP。實機 Tray、影片編解碼、WASAPI 故障恢復、OBS 同步與完整 Kill Sound 對局規則仍須驗收。背景影片支援取決於 Windows 解碼器與硬體；沒有固定檔案大小或圖層數限制。
 
-The project aims to replace the legacy Python sound-service backend with a lightweight Rust service while preserving existing playback behavior, browser-based controls, and OBS integration. No separate desktop browser, virtual audio cable, or application-audio capture source is intended to be required during normal playback.
-
-## Planned features | 功能規劃
-
-| Channel | Purpose | Volume policy |
-| --- | --- | --- |
-| MAIN | Priority-based game-event sounds; Owner/Retiring decks support safe handoff | Existing master and per-sound settings |
-| EXCEPTION | Special voice and sound effects (A–E) | Existing settings and MAIN arbitration rules |
-| BACKGROUND | Randomized in-game MP3 soundtrack | Read-only `MusicVolume` from the local LoL `game.cfg` |
-
-- Preserve existing MAIN priority, safe-zone envelopes, safe cuts, handoffs, Level 6 final cross, timeline ducking and EXCEPTION behavior; verify compatibility against the legacy implementation.
-- Use persistent WebSocket connections for playback commands and state updates, while retaining compatible HTTP APIs and HTTP audio delivery.
-- Maintain playback IDs, acknowledgements, lifecycle events, reconnection and duplicate-command protection for visual synchronization and reliable playback.
-- Keep BACKGROUND independent of the existing MAIN/EXCEPTION master volume. When MAIN (including a retiring deck) or EXCEPTION is playing, BACKGROUND retains 20% of its current base gain. Concurrent effects do not multiply the reduction. For example, 75% becomes 15%; recovery follows the latest MusicVolume after all event audio ends.
-- Start and fade in BGM on GameStart; fade out and stop on GameEnd. Distinguish temporary API disconnects from actual match completion.
-- Support randomized continuous playback from the default soundtrack directory. Reserve six situation-dependent BGM categories for 12, 22 and 32 minutes; their decision rules are not yet specified and will remain disabled initially.
-- Provide browser-based controls, configurable absolute/relative paths, and portable Windows deployment without additional taskbar or system-tray icons.
-
-## Architecture | 系統架構
-
-```mermaid
-flowchart TD
-    Riot[League of Legends Live Client Data API] --> API[Existing local API Manager]
-    API --> Kill[Existing game-event rules]
-    API --> Engine[Rust Sound Engine]
-    Watcher[Existing launcher / OBS Watcher] --> Bridge[LOL_Sound_manager.py]
-    Kill --> Bridge
-    Bridge -->|Start / stop and compatible HTTP calls| Engine
-    Config[Local JSON configuration] --> Bridge
-    Config --> Engine
-    CFG[game.cfg: read-only MusicVolume] --> Engine
-    Assets[Local audio assets] --> Engine
-    Engine <-->|WebSocket commands and state| Player[Sound_Player.html]
-    Engine -->|HTTP audio files| Player
-    Control[Sound_Manager.html] <-->|HTTP / WebSocket| Engine
-    Engine -->|Compatible lifecycle API| Visual[Optional external visual manager]
-    Player --> OBS[OBS Browser Source / Audio Mixer]
-    OBS --> Monitor[Audio monitoring]
-    OBS --> Stream[Stream / recording]
-```
-
-The planned Python bridge only locates the local JSON configuration, launches or stops the Rust executable, and forwards legacy function calls. Rust owns backend state, scheduling, configuration, asset delivery and volume arbitration. HTML/JavaScript in the OBS Browser Source remains responsible for actual playback and gain-envelope execution. No second Python sound server should run alongside the Rust service.
-
-## BGM categories | 背景音樂分類
-
-| Match time | Category | Initial status |
-| --- | --- | --- |
-| GameStart | Default / 整局 | Planned initial mode |
-| 12:00 | Early advantage / 前期順風 | Reserved |
-| 12:00 | Early disadvantage / 前期逆風 | Reserved |
-| 22:00 | Mid advantage / 中期順風 | Reserved |
-| 22:00 | Mid disadvantage / 中期逆風 | Reserved |
-| 32:00 | Late advantage / 後期順風 | Reserved |
-| 32:00 | Late disadvantage / 後期逆風 | Reserved |
-| GameEnd | Fade out and stop | Planned |
-
-Initial playback uses only the default category for the entire match. No advantage/disadvantage thresholds are implemented or implied by this table.
-
-## Configuration and OBS | 設定與 OBS
-
-The intended deployment will read a local JSON file, supporting Windows absolute paths and paths relative to the JSON file. Users will be able to choose the executable, both HTML files, audio directories, game.cfg, settings and logs independently. Local paths and audio assets are not part of the public repository.
-
-The compatibility target is a local HTTP server at `127.0.0.1:8787`, with the control page at `/` and the OBS Browser Source at `/player`. These are planned interfaces, not a working installation guide yet.
-
-The engine will only read the game's MusicVolume; it must not write to game.cfg or modify the game process. MusicVolume changes can only be observed after the game saves them to disk.
-
-## Development roadmap | 開發計畫
-
-- [ ] Rust backend and legacy Python bridge
-- [ ] HTTP API compatibility and WebSocket protocol
-- [ ] MAIN / EXCEPTION behavior parity and lifecycle regression tests
-- [ ] BACKGROUND playback, read-only configuration monitoring and volume arbitration
-- [ ] Configurable local paths and sanitized example settings
-- [ ] OBS browser playback and reconnection validation
-- [ ] Windows x64 GitHub Actions build and portable ZIP distribution
-- [ ] Performance measurement and playback reliability tests
-- [ ] Situation-based BGM rules (12 / 22 / 32 minutes, pending specification)
-
-## Privacy and safety | 隱私與安全
-
-- The planned service binds to loopback by default and uses local game data and user-provided audio assets.
-- Do not commit personal configuration, absolute local paths, OBS credentials, logs, playback history or copyrighted music assets.
-- No game memory modification or game input automation is intended.
-- This is an independent community project, not affiliated with or endorsed by Riot Games or OBS Studio. League of Legends and related marks belong to their respective owners.
-- Users are responsible for obtaining appropriate rights to the music and sound effects they use in their streams.
-
-## License
-
-A source-code license has not yet been selected. Public visibility alone does not grant a license to reuse or redistribute the source code.
+Independent community project, not affiliated with Riot Games or OBS Studio. Keep personal media and credentials local. See SECURITY.md.
