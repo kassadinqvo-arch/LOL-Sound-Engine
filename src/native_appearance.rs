@@ -17,13 +17,22 @@ pub fn acrylic(frame:&eframe::Frame,enabled:bool,light:bool)->Result<(),String>{
  let hr=unsafe{let _=DwmSetWindowAttribute(hwnd,20,&dark as *const i32 as *const c_void,4);let a=DwmSetWindowAttribute(hwnd,38,&backdrop as *const i32 as *const c_void,4);if a<0{a}else{DwmExtendFrameIntoClientArea(hwnd,&m)}};
  if hr<0{return Err(format!("DWM backdrop unavailable (0x{:08X})",hr as u32));}Ok(())
 }
-#[derive(Default)]pub struct Images{textures:HashMap<String,Option<egui::TextureHandle>>}
+#[derive(Default)]pub struct Images{textures:HashMap<String,Option<egui::TextureHandle>>,videos:HashMap<String,crate::native_video::Video>,paused:bool}
 impl Images{
+ pub fn pause(&mut self,paused:bool){self.paused=paused;for v in self.videos.values(){v.pause(paused);}}
+ pub fn error(&self,id:&str)->Option<String>{self.videos.get(id).and_then(|v|v.error())}
  pub fn paint(&mut self,ui:&egui::Ui,state:&Path,a:&Appearance){
   self.textures.retain(|id,_|a.layers.iter().any(|l|&l.id==id));
+  self.videos.retain(|id,_|a.layers.iter().any(|l|&l.id==id));
   let rect=ui.max_rect();let painter=ui.painter().with_clip_rect(rect);
+  let target=[(rect.width()*ui.ctx().pixels_per_point()).ceil().max(1.)as u32,(rect.height()*ui.ctx().pixels_per_point()).ceil().max(1.)as u32];
+  let volume=if a.video_muted||a.video_audio_target!="desktop"{0.}else{a.video_volume};
   for l in &a.layers{
-   if appearance::is_video(&l.id){continue;}
+   if appearance::is_video(&l.id){
+    if !self.videos.contains_key(&l.id){if let Some(path)=appearance::asset(state,&l.id){let local=appearance::root(state).join(&l.id);let local=if local.is_absolute(){local}else{path};self.videos.insert(l.id.clone(),crate::native_video::Video::new(local,ui.ctx().clone(),target,volume));}}
+    if let Some(v)=self.videos.get_mut(&l.id){v.configure(target,volume,self.paused||l.opacity==0.);if let Some((t,original))=v.frame(ui.ctx()){paint_layer(&painter,rect,t,l,original);}}
+    continue;
+   }
    let tex=self.textures.entry(l.id.clone()).or_insert_with(||{
     let path=appearance::asset(state,&l.id)?;
     let reader=image::ImageReader::open(path).ok()?.with_guessed_format().ok()?;
@@ -31,12 +40,12 @@ impl Images{
     let img=image::open(appearance::asset(state,&l.id)?).ok()?.thumbnail(2560,2560).to_rgba8();
     let size=[img.width() as usize,img.height() as usize];Some(ui.ctx().load_texture(&l.id,egui::ColorImage::from_rgba_unmultiplied(size,img.as_raw()),egui::TextureOptions::LINEAR))
    });
-   if let Some(tex)=tex{paint_layer(&painter,rect,tex,l);}
+   if let Some(tex)=tex{paint_layer(&painter,rect,tex,l,tex.size_vec2());}
   }
  }
 }
-fn paint_layer(p:&egui::Painter,r:egui::Rect,t:&egui::TextureHandle,l:&Layer){
- let size=t.size_vec2();if size.x<=0.||size.y<=0.||r.width()<=0.||r.height()<=0.{return;}
+fn paint_layer(p:&egui::Painter,r:egui::Rect,t:&egui::TextureHandle,l:&Layer,size:egui::Vec2){
+ if size.x<=0.||size.y<=0.||r.width()<=0.||r.height()<=0.{return;}
  let [top,right,bottom,left]=l.crop;let natural=egui::vec2(size.x*(1.-left-right),size.y*(1.-top-bottom));
  let scale=match l.fit.as_str(){"contain"=>(r.width()/natural.x).min(r.height()/natural.y),"cover"=>(r.width()/natural.x).max(r.height()/natural.y),"original"=>1.,_=>1.};
  let dest=(if l.fit=="stretch"{r.size()}else{natural*scale})*l.zoom;let origin=r.center()+egui::vec2(r.width()*l.offset[0],r.height()*l.offset[1]);let q=egui::Rect::from_center_size(origin,dest);let center=q.center();let angle=l.rotation.to_radians();let (sin,cos)=angle.sin_cos();

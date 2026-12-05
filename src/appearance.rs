@@ -3,8 +3,8 @@ use serde::{Deserialize,Serialize};
 use std::{path::{Path,PathBuf},fs,io::{self,Read,Write}};
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
-pub struct Appearance{pub theme:String,pub style:String,pub linked:bool,pub accent:Option<[u8;3]>,pub card_opacity:f32,pub acrylic:bool,pub layers:Vec<Layer>,pub video_volume:f32,pub video_muted:bool}
-impl Default for Appearance{fn default()->Self{Self{theme:"dark".into(),style:"soft".into(),linked:true,accent:None,card_opacity:1.,acrylic:false,layers:vec![],video_volume:0.2,video_muted:true}}}
+pub struct Appearance{pub theme:String,pub style:String,pub linked:bool,pub accent:Option<[u8;3]>,pub card_opacity:f32,pub acrylic:bool,pub layers:Vec<Layer>,pub video_volume:f32,pub video_muted:bool,pub video_audio_target:String}
+impl Default for Appearance{fn default()->Self{Self{theme:"dark".into(),style:"soft".into(),linked:true,accent:None,card_opacity:1.,acrylic:false,layers:vec![],video_volume:0.2,video_muted:true,video_audio_target:"desktop".into()}}}
 #[derive(Clone,PartialEq,Serialize,Deserialize)]
 #[serde(default,deny_unknown_fields)]
 pub struct Layer{pub id:String,pub fit:String,pub opacity:f32,pub zoom:f32,pub offset:[f32;2],pub rotation:f32,pub crop:[f32;4],pub flip_x:bool,pub flip_y:bool}
@@ -14,7 +14,7 @@ pub fn is_video(id:&str)->bool{matches!(media_ext(id),Some("mp4"|"webm"))}
 pub fn root(state:&Path)->PathBuf{state.parent().unwrap_or(Path::new(".")).join("AppearanceMedia")}
 pub fn path(state:&Path)->PathBuf{crate::background::sibling_path(state,".appearance.json")}
 impl Appearance{
- pub fn valid(&self)->bool{matches!(self.theme.as_str(),"light"|"dark")&&matches!(self.style.as_str(),"soft"|"solid"|"glass"|"minimal"|"hextech")&&(0.15..=1.).contains(&self.card_opacity)&&(0.0..=1.).contains(&self.video_volume)&&self.layers.iter().all(|l|media_ext(&l.id).is_some()&&matches!(l.fit.as_str(),"cover"|"contain"|"stretch"|"original")&&(0.0..=1.).contains(&l.opacity)&&(0.1..=4.0).contains(&l.zoom)&&l.offset.iter().all(|v|(-1.0..=1.0).contains(v))&&(-180.0..=180.0).contains(&l.rotation)&&l.crop.iter().all(|v|(0.0..=0.45).contains(v)))}
+ pub fn valid(&self)->bool{matches!(self.theme.as_str(),"light"|"dark")&&matches!(self.style.as_str(),"soft"|"solid"|"glass"|"minimal"|"hextech")&&(0.15..=1.).contains(&self.card_opacity)&&(0.0..=1.).contains(&self.video_volume)&&matches!(self.video_audio_target.as_str(),"desktop"|"web")&&self.layers.iter().all(|l|media_ext(&l.id).is_some()&&matches!(l.fit.as_str(),"cover"|"contain"|"stretch"|"original")&&(0.0..=1.).contains(&l.opacity)&&(0.1..=4.0).contains(&l.zoom)&&l.offset.iter().all(|v|(-1.0..=1.0).contains(v))&&(-180.0..=180.0).contains(&l.rotation)&&l.crop.iter().all(|v|(0.0..=0.45).contains(v)))}
  pub fn load(state:&Path)->Self{let p=path(state);[p.clone(),crate::background::sibling_path(&p,".bak")].iter().find_map(|p|fs::read_to_string(p).ok().and_then(|s|serde_json::from_str::<Self>(&s).ok()).filter(Self::valid)).unwrap_or_default()}
  pub fn save(&self,state:&Path)->Result<(),String>{if !self.valid(){return Err("invalid appearance settings".into());}crate::background::save_state(self,&path(state)).map_err(|e|e.to_string())}
 }

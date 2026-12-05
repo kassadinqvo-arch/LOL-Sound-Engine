@@ -374,12 +374,13 @@ impl eframe::App for Launcher{
    TrayAction::Web=>self.open_web(),TrayAction::Stopped=>{if self.child.is_none(){self.reset_stopped();self.status="引擎已停止".into();}},
    TrayAction::Exit=>{self.exit_requested=true;self.stop();ctx.send_viewport_cmd(egui::ViewportCommand::Close);return;}
   }}
-  if ctx.input(|i|i.viewport().close_requested())&&!self.exit_requested&&self.close_to_tray&&self.tray.is_some(){ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));return;}
+  if ctx.input(|i|i.viewport().close_requested())&&!self.exit_requested&&self.close_to_tray&&self.tray.is_some(){self.images.pause(true);ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));return;}
   if self.child.reap(){self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.status=self.failure_text();}
   self.probe(ctx);
   ctx.request_repaint_after(Duration::from_millis(350));
   let acrylic=(self.appearance.acrylic,self.light);
   if self.acrylic_attempt!=Some(acrylic){self.acrylic_attempt=Some(acrylic);match crate::native_appearance::acrylic(frame,acrylic.0,acrylic.1){Ok(())=>self.acrylic_active=acrylic.0,Err(e)=>{self.acrylic_active=false;if acrylic.0{self.status=e;}}}}
+  self.images.pause(ctx.input(|i|i.viewport().minimized==Some(true)));
   let p=self.palette();p.style(ctx,self.light);
   if self.custom_title{title_bar(ctx,p);}
   egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
@@ -486,7 +487,7 @@ impl eframe::App for Launcher{
       section(ui,p,"背景圖層","圖片與影片圖層，支援大型檔案及多圖層。",|ui|{
        if primary(ui,p,if self.media_busy{"匯入中…"}else{"新增圖片／影片"},!self.media_busy).clicked(){self.status=match self.add_wallpaper(ctx){Ok(())=>if self.media_busy{"正在串流匯入背景素材".into()}else{"已取消".into()},Err(e)=>e};}
        let mut remove=None;let mut up=None;let mut changed=false;
-       for (i,l) in self.appearance.layers.iter_mut().enumerate(){ui.group(|ui|{ui.horizontal_wrapped(|ui|{ui.label(if appearance::is_video(&l.id){"影片圖層"}else{"圖片圖層"});if ui.button("上移").clicked(){up=Some(i);}if ui.button("移除").clicked(){remove=Some(i);}});
+       for (i,l) in self.appearance.layers.iter_mut().enumerate(){ui.group(|ui|{ui.horizontal_wrapped(|ui|{ui.label(if appearance::is_video(&l.id){"影片圖層"}else{"圖片圖層"});if let Some(e)=self.images.error(&l.id){ui.colored_label(egui::Color32::LIGHT_RED,format!("影片解碼失敗：{e}"));}if ui.button("上移").clicked(){up=Some(i);}if ui.button("移除").clicked(){remove=Some(i);}});
         egui::ComboBox::from_id_salt(("wall_fit",i)).selected_text(&l.fit).show_ui(ui,|ui|{for mode in ["cover","contain","stretch","original"]{changed|=ui.selectable_value(&mut l.fit,mode.to_owned(),mode).changed();}});
         let mut zoom=l.zoom*100.;ui.horizontal(|ui|{if ui.add(egui::Slider::new(&mut zoom,10.0..=400.).step_by(1.).suffix("%").text("縮放比例")).changed(){l.zoom=zoom/100.;changed=true;}if ui.button("100%").clicked(){l.zoom=1.;changed=true;}});
         for (label,v) in ["水平位置","垂直位置"].into_iter().zip(l.offset.iter_mut()){let mut pct=*v*100.;if ui.add(egui::Slider::new(&mut pct,-100.0..=100.).step_by(1.).suffix("%").text(label)).changed(){*v=pct/100.;changed=true;}}
@@ -495,7 +496,7 @@ impl eframe::App for Launcher{
         changed|=toggle(ui,p,&mut l.flip_x,"水平翻轉").changed();changed|=toggle(ui,p,&mut l.flip_y,"垂直翻轉").changed();
        });}
        if let Some(i)=remove{self.appearance.layers.remove(i);changed=true;}else if let Some(i)=up.filter(|i|*i>0){self.appearance.layers.swap(i,i-1);changed=true;}
-       changed|=toggle(ui,p,&mut self.appearance.video_muted,"背景影片靜音").changed();changed|=ui.add(egui::Slider::new(&mut self.appearance.video_volume,0.0..=1.).text("影片獨立音量")).changed();self.appearance_dirty|=changed;
+       egui::ComboBox::from_id_salt("wallpaper_audio_target").selected_text(if self.appearance.video_audio_target=="desktop"{"桌面控制中心"}else{"網頁控制中心"}).show_ui(ui,|ui|{changed|=ui.selectable_value(&mut self.appearance.video_audio_target,"desktop".to_owned(),"桌面播放影片音訊").changed();changed|=ui.selectable_value(&mut self.appearance.video_audio_target,"web".to_owned(),"網頁播放影片音訊").changed();});changed|=toggle(ui,p,&mut self.appearance.video_muted,"背景影片靜音").changed();changed|=ui.add(egui::Slider::new(&mut self.appearance.video_volume,0.0..=1.).text("影片獨立音量")).changed();self.appearance_dirty|=changed;
        if primary(ui,p,"保存所有外觀",true).clicked(){self.status=match self.save_appearance(){Ok(())=>"外觀已保存並同步".into(),Err(e)=>e};}
       });
      },
