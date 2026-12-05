@@ -158,7 +158,7 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let (probe_tx,probe_rx)=mpsc::channel();
  let event_root=PathBuf::from(string(&cfg["paths"]["event_root"]));if !event_root.as_os_str().is_empty()&&event_root.is_relative(){cfg["paths"]["event_root"]=json!(root.join(event_root));}
  let worker=OwnedWorker::default();let hwnd=Arc::new(AtomicIsize::new(0));let (media_tx,media_rx)=mpsc::channel();
- let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,appearance_base:appearance.clone(),appearance,appearance_dirty:false,acrylic_active:false,acrylic_attempt:None,images:crate::native_appearance::Images::default(),asset_doc:None,asset_id:String::new(),asset_filter:String::new(),next_assets:Instant::now(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:worker.clone(),hwnd:hwnd.clone(),media_tx,media_rx,media_busy:false,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
+ let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,appearance_base:appearance.clone(),appearance,appearance_dirty:false,acrylic_active:false,acrylic_attempt:None,images:crate::native_appearance::Images::default(),asset_doc:None,control_volumes:crate::volumes::Volumes::load(&crate::background::sibling_path(&state,".volumes.json")),preview:None,asset_id:String::new(),asset_filter:String::new(),next_assets:Instant::now(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:worker.clone(),hwnd:hwnd.clone(),media_tx,media_rx,media_busy:false,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
  eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_decorations(!custom_title).with_transparent(true).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx,worker,hwnd){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
 }
 fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hwnd:Arc<AtomicIsize>)->Result<TrayIcon,Box<dyn std::error::Error>>{
@@ -178,7 +178,7 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hw
  Ok(tray)
 }
 struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>,appearance:Option<Appearance>}
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,asset_id:String,asset_filter:String,next_assets:Instant,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,control_volumes:crate::volumes::Volumes,preview:Option<LocalPreview>,asset_id:String,asset_filter:String,next_assets:Instant,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 const BGM_CATEGORIES:[(&str,&str);6]=[("advantage_12","12分鐘順風"),("disadvantage_12","12分鐘逆風"),("advantage_22","22分鐘順風"),("disadvantage_22","22分鐘逆風"),("advantage_32","32分鐘順風"),("disadvantage_32","32分鐘逆風")];
 fn choose_bgm(ui:&mut egui::Ui,label:&str,value:&mut Value,root:&std::path::Path,default:&str){
  ui.label(label);ui.horizontal_wrapped(|ui|{let mut raw=string(value);if ui.add(egui::TextEdit::singleline(&mut raw).desired_width(290.)).changed(){*value=json!(raw);}
@@ -222,6 +222,41 @@ impl Launcher{
   if doc["preview_only"]==true{crate::rule_inspect::inspect(&doc["parsed"],&PathBuf::from(string(&self.cfg["paths"]["event_root"])))?;}
   self.cfg["launcher"]["rules_mode"]=json!("custom");self.cfg["launcher"]["custom_rules_path"]=json!(absolute);self.cfg["paths"]["events_file"]=json!(absolute);self.asset_doc=None;
   self.save_ui()?;self.next_assets=Instant::now();Ok(count)
+ }
+ fn volume_path(&self)->PathBuf{crate::background::sibling_path(&self.state_path(),".volumes.json")}
+ fn read_control_volumes(&mut self){
+  if self.ready{if let Ok(v)=self.api("/api/volumes",None){if let Ok(v)=serde_json::from_value(v){self.control_volumes=v;}}}
+  else if self.child.is_none(){self.control_volumes=crate::volumes::Volumes::load(&self.volume_path());}
+ }
+ fn control_action(&mut self,action:ControlAction)->Result<(),String>{
+  match action{
+   ControlAction::Volume{id,key,volume}=>{
+    if self.ready{
+     let v=self.api("/api/volumes",Some(&json!({"scope":"file","name":id,"file":key,"volume":volume})))?;
+     self.control_volumes=serde_json::from_value(v["volumes"].clone()).map_err(|e|e.to_string())?;
+    }else{
+     if self.child.is_some(){return Err("請等待引擎就緒或停止引擎".into());}
+     let path=self.volume_path();
+     let mut v=crate::volumes::Volumes::load(&path);
+     v.apply(crate::volumes::Edit::File{name:id.clone(),file:key.clone(),volume}).map_err(str::to_owned)?;
+     if let Some(dir)=path.parent(){std::fs::create_dir_all(dir).map_err(|e|e.to_string())?;}
+     crate::background::save_state(&v,&path).map_err(|e|e.to_string())?;
+     self.control_volumes=v;
+    }
+    if let Some(p)=&self.preview{if p.id==id&&p.key==key{p.sink.set_volume(self.control_volumes.gain(p.channel,&id,Some(&key)) as f32);}}
+   },
+   ControlAction::Preview{id,key,file,channel}=>{
+    self.preview=None;
+    let file=PathBuf::from(file);if !file.is_file()||!crate::catalog::valid_mp3(&file){return Err("MP3 不存在".into());}
+    let source=rodio::Decoder::new(std::io::BufReader::new(std::fs::File::open(&file).map_err(|e|e.to_string())?)).map_err(|e|e.to_string())?;
+    let (stream,handle)=rodio::OutputStream::try_default().map_err(|e|e.to_string())?;
+    let sink=rodio::Sink::try_new(&handle).map_err(|e|e.to_string())?;
+    sink.set_volume(self.control_volumes.gain(channel,&id,Some(&key)) as f32);sink.append(source);
+    self.preview=Some(LocalPreview{sink,_stream:stream,id,key,channel});
+   },
+   ControlAction::Stop=>{self.preview=None;}
+  }
+  Ok(())
  }
  fn edit_v3_folder(&mut self,pool:&str,reset:bool)->Result<(),String>{
   if self.child.is_some(){return Err("請先停止引擎".into());}
@@ -310,6 +345,7 @@ impl Launcher{
  }
  fn stop(&mut self){self.child.stop();self.reset_stopped();}
  fn start(&mut self)->Result<(),Box<dyn std::error::Error>>{
+  self.preview=None;
   if self.child.is_some(){return Err("請先停止引擎".into());}
   let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if !root.is_absolute(){return Err("請選擇音效總目錄".into());}
   let port=self.port();if port<1024||port==8787||port==2999{return Err("請選擇未保留的 Port".into());}
@@ -413,7 +449,8 @@ impl eframe::App for Launcher{
   if ctx.input(|i|i.viewport().close_requested())&&!self.exit_requested&&self.close_to_tray&&self.tray.is_some(){self.images.pause(true);ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));return;}
   if self.child.reap(){self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.status=self.failure_text();}
   self.probe(ctx);
-  if matches!(self.page,Page::Paths|Page::Control)&&(self.asset_doc.is_none()||Instant::now()>=self.next_assets){self.next_assets=Instant::now()+Duration::from_secs(2);let path=crate::official_preset::active_path(&self.root,&self.cfg);let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));self.asset_doc=Some(match crate::official_preset::document(&path){Ok(mut doc)=>{if doc["preview_only"]==true{match crate::rule_inspect::inspect(&doc["parsed"],&root){Ok(v)=>doc["inspection"]=v,Err(e)=>doc["error"]=json!(e)}}doc},Err(e)=>json!({"error":e})});}
+  if self.preview.as_ref().is_some_and(|p|p.sink.empty()){self.preview=None;}
+  if matches!(self.page,Page::Paths|Page::Control)&&(self.asset_doc.is_none()||Instant::now()>=self.next_assets){self.next_assets=Instant::now()+Duration::from_secs(2);let path=crate::official_preset::active_path(&self.root,&self.cfg);let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));self.asset_doc=Some(match crate::official_preset::document(&path){Ok(mut doc)=>{let inspected=if doc["preview_only"]==true{crate::rule_inspect::inspect(&doc["parsed"],&root)}else{crate::rule_inspect::inspect_basic(&doc["parsed"],&root)};match inspected{Ok(v)=>doc["inspection"]=v,Err(e)=>doc["error"]=json!(e)}doc},Err(e)=>json!({"error":e})});}
   ctx.request_repaint_after(Duration::from_millis(350));
   let acrylic=(self.appearance.acrylic,self.light,self.custom_title);
   if self.acrylic_attempt!=Some(acrylic){self.acrylic_attempt=Some(acrylic);match crate::native_appearance::acrylic(frame,acrylic.0,acrylic.1,acrylic.2){Ok(())=>self.acrylic_active=acrylic.0,Err(e)=>{self.acrylic_active=false;if acrylic.0{self.status=e;}}}}
@@ -422,7 +459,7 @@ impl eframe::App for Launcher{
   if self.custom_title{let mut caption=Palette::new(self.light,self.preset);caption.accent=p.accent;title_bar(ctx,caption);}
   egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
-   for (page,name) in [(Page::Overview,"總覽"),(Page::Control,"音效控制"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
+   for (page,name) in [(Page::Overview,"總覽"),(Page::Control,"音效控制"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){if self.page!=page{self.preview=None;if page==Page::Control{self.read_control_volumes();}}self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v1.0.0 RC1  /  正式版候選");ui.separator();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{"服務已就緒"}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
   });
   egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(22,12))).show(ctx,|ui|{
@@ -464,9 +501,19 @@ impl eframe::App for Launcher{
       section(ui,p,"OBS 播放網址","",|ui|{let url=format!("{}/player",self.origin());ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(&url).monospace().color(p.accent).size(12.));if action(ui,p,"複製",true,ActionStyle::Ghost).clicked(){ctx.copy_text(url);self.status=if self.ready{"已複製 OBS 網址".into()}else{"已複製；引擎啟動後網址才可使用".into()};}});});
      },
      Page::Control=>{
-      heading(ui,p,"音效控制","分類式事件及素材檢視");
-      ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件、音效池或檔名"));if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();}});
-      if let Some(doc)=self.asset_doc.as_ref(){if doc["preview_only"]==true{let _=v3_control(ui,p,doc,&self.asset_filter,false);}else if let Some(e)=doc["error"].as_str(){muted(ui,p,e);}else{muted(ui,p,"一般規則請使用現有網頁控制台的個別音效測試；新版原生播放控制尚待接入。");}}
+      heading(ui,p,"音效控制","依事件類型收合，直接調整每首音效的音量");
+      ui.horizontal_wrapped(|ui|{
+       ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件、音效池或檔名").desired_width(300.));
+       if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();self.read_control_volumes();}
+       if ui.add_enabled(self.preview.is_some(),egui::Button::new("停止試聽")).clicked(){self.preview=None;}
+      });
+      let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));
+      let editable=self.ready||!running;
+      let playing=self.preview.as_ref().map(|p|(p.id.as_str(),p.key.as_str()));
+      if let Some(doc)=self.asset_doc.as_ref(){
+       let action=sound_control(ui,p,doc,&self.asset_filter,&root,&self.control_volumes,editable,playing);
+       if let Some(action)=action{self.status=match self.control_action(action){Ok(())=>"音效控制已套用".into(),Err(e)=>e};}
+      }
      },
      Page::Paths=>{
       heading(ui,p,"音效資源","選擇總目錄，讓引擎管理事件與背景音樂資料夾。");
@@ -497,7 +544,7 @@ impl eframe::App for Launcher{
       });
       section(ui,p,"個別事件素材","自動讀取目前規則，依 MAIN／EXCEPTION 分類。可在停止引擎時設定素材。",|ui|{
        ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件名稱／ID").desired_width(250.));if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();}});
-       if let Some(doc)=self.asset_doc.as_ref(){if let Some(e)=doc["error"].as_str(){muted(ui,p,format!("規則載入失敗：{e}"));return;}if doc["preview_only"]==true{let edit=v3_control(ui,p,doc,&self.asset_filter,!running);if let Some((pool,reset))=edit{self.status=match self.edit_v3_folder(&pool,reset){Ok(())=>"素材設定已處理".into(),Err(e)=>e};}return;}}
+       if let Some(doc)=self.asset_doc.as_ref(){if let Some(e)=doc["error"].as_str(){muted(ui,p,format!("規則載入失敗：{e}"));return;}if doc["preview_only"]==true{let edit=v3_resources(ui,p,doc,&self.asset_filter,!running);if let Some((pool,reset))=edit{self.status=match self.edit_v3_folder(&pool,reset){Ok(())=>"素材設定已處理".into(),Err(e)=>e};}return;}}
        let rows:Vec<(String,Value)>=self.asset_doc.as_ref().and_then(|d|d["parsed"]["events"].as_object()).map(|o|o.iter().map(|(k,v)|(k.clone(),v.clone())).collect()).unwrap_or_default();
        let filter=self.asset_filter.trim().to_lowercase();let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));let editable=self.ready||!running;
        muted(ui,p,format!("共 {} 個事件",rows.len()));
@@ -631,39 +678,117 @@ impl eframe::App for Launcher{
  }
 }
 
-fn v3_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,editable:bool)->Option<(String,bool)>{
- let mut edit=None;
- muted(ui,p,crate::rule_inspect::NOT_RUNNABLE);
+
+struct LocalPreview{sink:rodio::Sink,_stream:rodio::OutputStream,id:String,key:String,channel:crate::events::Channel}
+enum ControlAction{Volume{id:String,key:String,volume:f64},Preview{id:String,key:String,file:String,channel:crate::events::Channel},Stop}
+fn sound_group(row:&Value)->String{
+ if let Some(s)=row["ui_group"].as_str().filter(|s|!s.trim().is_empty()){return s.into();}
+ if row["channel"]=="exception"{return "EXCEPTION 例外音效".into();}
+ let source=string(&row["source"]).to_lowercase();
+ if source.contains("baron")||source.contains("elder")||source=="dragonkill"||source=="heraldkill"||source=="hordekill"{"巴龍／遠古巨龍與野區物件".into()}
+ else if source.contains("turret")||source.contains("inhib")||source.contains("nexus"){"防禦塔／兵營／門牙".into()}
+ else if source=="championkill"||source.contains("multikill")||source.contains("triple_kill")||source=="firstblood"{"擊殺事件".into()}
+ else if source.starts_with("decision."){"特殊戰況".into()}
+ else{"其他 MAIN 事件".into()}
+}
+fn group_rows<'a>(rows:&'a [Value],filter:&str)->Vec<(String,Vec<&'a Value>)>{
+ let needle=filter.trim().to_lowercase();
+ let mut groups:std::collections::BTreeMap<String,Vec<&Value>>=std::collections::BTreeMap::new();
+ for row in rows{let group=sound_group(row);if needle.is_empty()||group.to_lowercase().contains(&needle)||row.to_string().to_lowercase().contains(&needle){groups.entry(group).or_default().push(row);}}
+ let order=["擊殺事件","防禦塔／兵營／門牙","巴龍／遠古巨龍與野區物件","特殊戰況","其他 MAIN 事件","EXCEPTION 例外音效"];
+ let mut groups:Vec<_>=groups.into_iter().collect();
+ groups.sort_by_key(|(name,_)|order.iter().position(|x|*x==name.as_str()).unwrap_or(order.len()));
+ for (_,rows) in &mut groups{rows.sort_by(|a,b|a["priority"].as_f64().unwrap_or(0.).total_cmp(&b["priority"].as_f64().unwrap_or(0.)).then_with(||string(&a["id"]).cmp(&string(&b["id"]))));}
+ groups
+}
+fn pool_label(row:&Value,pool:&Value)->String{
+ match pool["variant"].as_str(){Some("female")=>"Female 版".into(),Some("non_female")=>"一般版".into(),_=>if row["pools"].as_array().is_some_and(|p|p.len()>1){string(&pool["id"])}else{String::new()}}
+}
+fn event_title(row:&Value)->String{
+ let name=string(&row["display_name"]);if let Some(level)=row["priority"].as_f64(){format!("{name} · Level {level}")}else{name}
+}
+fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::path::Path,volumes:&crate::volumes::Volumes,editable:bool,playing:Option<(&str,&str)>)->Option<ControlAction>{
+ let mut action=None;
+ if doc["preview_only"]==true{muted(ui,p,"自動事件播放尚未接入；個別音量可保存，獨立試聽使用 Windows 預設輸出，不觸發 MAIN／EXCEPTION。");}
  if let Some(e)=doc["error"].as_str(){ui.label(egui::RichText::new(e).color(rgb(233,140,115)));return None;}
  let Some(rows)=doc["inspection"]["events"].as_array()else{return None;};
- muted(ui,p,format!("共 {} 個事件 · 規則檢視模式",rows.len()));
- let needle=filter.trim().to_lowercase();
- for channel in ["main","exception"]{
-  egui::CollapsingHeader::new(channel.to_uppercase()).id_salt(("v3channel",channel)).default_open(true).show(ui,|ui|{
-   for row in rows.iter().filter(|r|r["channel"]==channel&&(needle.is_empty()||r.to_string().to_lowercase().contains(&needle))){
-    let id=string(&row["id"]);let title=format!("{} · {}{}",string(&row["display_name"]),id,if row["priority"].is_number(){format!(" · Level {}",row["priority"])}else{String::new()});
-    egui::CollapsingHeader::new(title).id_salt(("v3event",&id)).default_open(!needle.is_empty()).show(ui,|ui|{
-     muted(ui,p,format!("觸發來源：{}",string(&row["source"])));
-     if let Some(pools)=row["pools"].as_array(){for pool in pools{
-      let pool_id=string(&pool["id"]);let count=pool["files"].as_array().map_or(0,Vec::len);
-      egui::CollapsingHeader::new(format!("{pool_id} · {count} 首")).id_salt(("v3pool",&id,&pool_id)).default_open(!needle.is_empty()).show(ui,|ui|{
-       if let Some(dir)=pool["directory"].as_str(){muted(ui,p,dir);if ui.button("開啟資料夾").clicked()&&std::path::Path::new(dir).is_dir(){let _=Command::new("explorer.exe").arg(dir).spawn();}}else{muted(ui,p,"目前使用個別檔案設定");}
-       if editable{
-        ui.horizontal_wrapped(|ui|{
-         if ui.button("選擇／變更資料夾").clicked(){edit=Some((pool_id.clone(),false));}
-         if ui.add_enabled(pool["folder_override"].is_string(),egui::Button::new("恢復原始素材")).clicked(){edit=Some((pool_id.clone(),true));}
+ for (group,rows) in group_rows(rows,filter){
+  let count=rows.len();
+  p.surface(p.card,12).show(ui,|ui|{
+   egui::CollapsingHeader::new(format!("{group}   ·   {count} 個事件")).id_salt(("sound_controls",&group)).default_open(group=="擊殺事件"||!filter.is_empty()).show(ui,|ui|{
+    for row in rows{
+     let id=string(&row["id"]);ui.push_id(&id,|ui|{
+      ui.add_space(5.);ui.label(egui::RichText::new(event_title(row)).strong());muted(ui,p,&id);
+      if let Some(pools)=row["pools"].as_array(){for pool in pools{
+       let label=pool_label(row,pool);
+       if !label.is_empty(){ui.label(egui::RichText::new(label).size(12.).color(p.accent));}
+       let Some(files)=pool["files"].as_array()else{continue;};
+       if files.is_empty(){muted(ui,p,"未找到 MP3，請至音效資源指定資料夾。");}
+       for file in files{
+        let path=string(&file["path"]);let filename=std::path::Path::new(&path).file_name().and_then(|s|s.to_str()).unwrap_or(&path);
+        let key=crate::volumes::file_key(root,std::path::Path::new(&path));let stored=key.as_ref().and_then(|k|volumes.files.get(&id)?.get(k)).copied().unwrap_or(100.);
+        let channel=if row["channel"]=="exception"{crate::events::Channel::Exception}else{crate::events::Channel::Main};
+        ui.push_id((&pool["id"].to_string(),&path),|ui|{
+         p.surface(p.field,8).show(ui,|ui|{
+          ui.horizontal_wrapped(|ui|{
+           ui.vertical(|ui|{ui.set_min_width(165.);ui.label(egui::RichText::new(filename).strong());muted(ui,p,if file["exists"]==true{"MP3"}else{"檔案不存在"});});
+           let slider_id=ui.id().with("volume_draft");
+           let mut volume=ui.data_mut(|d|d.get_temp::<f64>(slider_id)).unwrap_or(stored);
+           let active=editable&&key.is_some()&&file["exists"]==true;
+           let resp=ui.add_enabled(active,egui::Slider::new(&mut volume,0.0..=100.0).step_by(1.).suffix("%").show_value(true));
+           if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(slider_id,volume));}
+           if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){
+            ui.data_mut(|d|d.remove::<f64>(slider_id));
+            if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume});}
+           }
+           let is_playing=key.as_deref().is_some_and(|k|playing==Some((id.as_str(),k)));
+           if ui.add_enabled(active,egui::Button::new(if is_playing{"停止"}else{"獨立試聽"})).clicked(){
+            if is_playing{action=Some(ControlAction::Stop);}else if let Some(key)=key.as_ref(){action=Some(ControlAction::Preview{id:id.clone(),key:key.clone(),file:path.clone(),channel});}
+           }
+          });
+         });
         });
-        if pool["folder_override"].is_string(){muted(ui,p,"自訂資料夾：掃描全部 MP3；原始音效設定仍保留。");}
        }
-       if let Some(warnings)=pool["warnings"].as_array(){for w in warnings{muted(ui,p,string(w));}}
-       if let Some(files)=pool["files"].as_array(){for file in files{let path=string(&file["path"]);let name=std::path::Path::new(&path).file_name().and_then(|s|s.to_str()).unwrap_or(&path);
-        ui.horizontal_wrapped(|ui|{ui.label(name);muted(ui,p,if file["exists"]==true{"已找到"}else{"檔案不存在"});});muted(ui,p,path);
-       }}
+      }}
+     });
+    }
+   });
+  });
+  ui.add_space(6.);
+ }
+ action
+}
+fn v3_resources(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,editable:bool)->Option<(String,bool)>{
+ let mut edit=None;
+ muted(ui,p,"指定各事件音效池的資料夾，直接保存至原始 Events.jsonc。");
+ let Some(rows)=doc["inspection"]["events"].as_array()else{return None;};
+ for (group,rows) in group_rows(rows,filter){
+  p.surface(p.card,12).show(ui,|ui|{
+   egui::CollapsingHeader::new(group.clone()).id_salt(("sound_resources",&group)).default_open(true).show(ui,|ui|{
+    for row in rows{
+     let id=string(&row["id"]);
+     ui.label(egui::RichText::new(event_title(row)).strong());
+     if let Some(pools)=row["pools"].as_array(){for pool in pools{
+      let pool_id=string(&pool["id"]);let label=pool_label(row,pool);
+      ui.push_id((&id,&pool_id),|ui|{
+       p.surface(p.field,8).show(ui,|ui|{
+        ui.horizontal_wrapped(|ui|{if !label.is_empty(){ui.label(egui::RichText::new(&label).strong());}muted(ui,p,&pool_id);muted(ui,p,format!("{} 首 MP3",pool["files"].as_array().map_or(0,Vec::len)));});
+        let folder=pool["directory"].as_str().map(str::to_owned).or_else(||pool["files"].as_array()?.first()?.get("path")?.as_str().and_then(|s|std::path::Path::new(s).parent()).map(|p|p.display().to_string()));
+        ui.horizontal_wrapped(|ui|{
+         ui.label(folder.as_deref().unwrap_or("未設定資料夾"));
+         if ui.add_enabled(editable,egui::Button::new("選擇／變更資料夾")).clicked(){edit=Some((pool_id.clone(),false));}
+         if ui.add_enabled(folder.as_ref().is_some_and(|d|std::path::Path::new(d).is_dir()),egui::Button::new("開啟")).clicked(){if let Some(dir)=&folder{let _=Command::new("explorer.exe").arg(dir).spawn();}}
+         if ui.add_enabled(editable&&pool["folder_override"].is_string(),egui::Button::new("恢復原始")).clicked(){edit=Some((pool_id.clone(),true));}
+        });
+        if let Some(warnings)=pool["warnings"].as_array(){for w in warnings{muted(ui,p,string(w));}}
+       });
       });
      }}
-    });
-   }
+     ui.add_space(5.);
+    }
+   });
   });
+  ui.add_space(6.);
  }
  edit
 }

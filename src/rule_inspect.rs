@@ -96,7 +96,7 @@ pub fn inspect(doc:&Value,root:&Path)->Result<Value,String>{
   if audio.get("ref").is_some(){pools.push(pool(doc,audio,root)?);}
   else if audio["select"]=="by_confirmed_self_champion"{for variant in ["non_female","female"]{let mut p=pool(doc,&audio[variant],root)?;p["variant"]=json!(variant);pools.push(p);}}
   else{return Err(format!("{id}: 尚未支援的音效池選擇方式"));}
-  rows.push(json!({"id":id,"display_name":e["display_name"],"channel":channel,"priority":priority,"enabled":e["enabled"],"source":e["trigger"]["source"],"pools":pools}));
+  rows.push(json!({"id":id,"display_name":e["display_name"],"channel":channel,"priority":priority,"enabled":e["enabled"],"source":e["trigger"]["source"],"ui_group":e["ui_group"],"pools":pools}));
  }
  Ok(json!({"events":rows,"runtime_supported":false,"notice":NOT_RUNNABLE}))
 }
@@ -112,4 +112,14 @@ pub fn inspect(doc:&Value,root:&Path)->Result<Value,String>{
   let doc=json!({"rule_schema":{"version":3},"parameters":{"sound":{"SOUNDS":{"A":{"file":"old.mp3"}}}},"audio_pools":{"A":{"selection":"fixed","sound_keys":["A"],"folder_override":root}},"events":{"A":{"channel":"main","priority":1,"audio":{"ref":"audio_pools.A"}}}});
   let result=inspect(&doc,&root).unwrap();let rows=result["events"][0]["pools"][0]["files"].as_array().unwrap();assert_eq!(rows.len(),2);assert!(rows.iter().any(|r|r["key"]=="A"));assert!(rows.iter().any(|r|r["key"].is_null()));fs::remove_dir_all(root).unwrap();
  }
+}
+
+pub fn inspect_basic(doc:&Value,root:&Path)->Result<Value,String>{
+ let c=crate::catalog::Catalog::parse(&doc.to_string())?;
+ let mut rows=Vec::new();
+ for (id,d) in &c.events{
+  let raw=&doc["events"][id];let files:Vec<_>=c.files(id,root).iter().map(|p|file_row(id,p)).collect();
+  rows.push(json!({"id":id,"display_name":d.display_name,"channel":d.channel,"priority":d.priority,"enabled":d.enabled,"source":raw["trigger"]["event"],"ui_group":null,"pools":[{"id":id,"files":files,"selection":raw["audio"]["selection"],"directory":d.audio.folder_path.as_ref().map(|p|root.join(p))}]}));
+ }
+ Ok(json!({"events":rows,"runtime_supported":true}))
 }
