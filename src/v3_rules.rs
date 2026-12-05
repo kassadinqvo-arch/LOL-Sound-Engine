@@ -66,7 +66,7 @@ pub fn exception_candidate(doc:&Value,ctx:&Value,role:&str)->Option<String>{
  let baron_key=lookup(doc,"parameters.kill.BARON_EVEN_01_SOUND_KEY")?.as_str()?;
  if key==baron_key&&!yes(doc,&c,&r["baron01_extra"]){return None;}
  let class=ctx["event"]["actor_category"].as_str()?;
- crate::rule_inspect::resolve(doc,&r["classification"]).ok()?.get(class)?.as_str().map(str::to_owned)
+ crate::rule_inspect::resolve(doc,&r["classification"]).ok()?.get(class)?.get("event_type")?.as_str().map(str::to_owned)
 }
 pub fn select_first(doc:&Value,ctx:&Value,r:&Value)->Result<Value,String>{
  if !yes(doc,ctx,&r["gate"]){return Ok(Value::Null);}

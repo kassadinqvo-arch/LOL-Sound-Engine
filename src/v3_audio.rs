@@ -3,7 +3,7 @@
 use serde_json::{json,Value};
 use std::path::{Path,PathBuf};
 use crate::{PoolState,events::{Channel,Envelope,Rule}};
-pub struct Prepared{pub event:String,pub channel:Channel,pub key:Option<String>,pub path:PathBuf,pub priority:f64,pub pool_state:PoolState}
+pub struct Prepared{pub event:String,pub channel:Channel,pub key:Option<String>,pub path:PathBuf,pub priority:f64,pub pool_state:PoolState,pub namespace:String}
 fn number(v:&Value)->Option<f64>{v.as_f64().filter(|n|n.is_finite()&&*n>=0.)}
 fn ms(v:&Value)->Option<u64>{let n=number(v)?;if n<=86400.{Some((n*1000.).round() as u64)}else{None}}
 fn raw<'a>(doc:&'a Value,reference:&'a Value)->Option<&'a Value>{crate::rule_inspect::resolve(doc,reference).ok()}
@@ -38,18 +38,18 @@ pub fn prepare(doc:&Value,ctx:&Value,root:&Path,id:&str,state:&PoolState)->Resul
  let mut staged=state.clone();let namespace=format!("v3:{pool_id}");
  let chosen=match p["selection"].as_str(){
   Some("fixed")=>0,
-  Some("shuffle_bag")=>{let keys:Vec<_>=rows.iter().map(|x|x.0.clone()).collect();let pick=staged.bags.entry(namespace).or_default().next(&keys).ok_or("empty shuffle pool")?;rows.iter().position(|x|x.0==pick).ok_or("invalid shuffle result")?},
+  Some("shuffle_bag")=>{let keys:Vec<_>=rows.iter().map(|x|x.0.clone()).collect();let pick=staged.bags.entry(namespace.clone()).or_default().next(&keys).ok_or("empty shuffle pool")?;rows.iter().position(|x|x.0==pick).ok_or("invalid shuffle result")?},
   Some("sequential")=>{
    // Preserve numeric order when new files are added or missing files return.
    if rows.iter().any(|r|r.3.is_none()){return Err("sequential pool requires explicit numeric indices".into());}
    rows.sort_by_key(|r|r.3.unwrap_or(0));let last=staged.cursors.get(&namespace).copied().unwrap_or(0) as u64;
    let next=rows.iter().position(|r|r.3.unwrap_or(0)>last).unwrap_or(0);
-   staged.cursors.insert(namespace,rows[next].3.unwrap_or(0).try_into().map_err(|_|"index out of range")?);next
+   staged.cursors.insert(namespace.clone(),rows[next].3.unwrap_or(0).try_into().map_err(|_|"index out of range")?);next
   },
   _=>return Err("unsupported pool selection".into())
  };
  let (_,key,path,_)=rows.swap_remove(chosen);
- Ok(Prepared{event:id.into(),channel,key,path,priority,pool_state:staged})
+ Ok(Prepared{event:id.into(),channel,key,path,priority,pool_state:staged,namespace})
 }
 pub fn late_rule(doc:&Value,key:Option<&str>)->Option<Rule>{
  let key=key?;let sound=&doc["parameters"]["sound"];let o=&sound["MAIN_LATE_DUCK_OVERRIDES"][key];

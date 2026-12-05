@@ -69,7 +69,7 @@ impl Timeline {
         1.0+(r.target-1.0)*((pos-origin)/r.fade).clamp(0.0,1.0)
     }
 }
-struct Deck{view:DeckView,file:PathBuf,base:f64,pos:f64,timeline:Timeline,envelope:Option<Envelope>,late_rule:Option<Rule>}
+struct Deck{view:DeckView,file:PathBuf,base:f64,pos:f64,timeline:Timeline,envelope:Option<Envelope>,late_rule:Option<Rule>,timeline_ratio:f64}
 struct Retiring{deck:Deck,cut:Instant,finish:Instant,fade_ms:u64}
 #[derive(Clone,Copy)]struct Duck{ratio:f64,restore_ms:u64}
 impl Default for Duck{fn default()->Self{Self{ratio:0.7,restore_ms:2000}}}
@@ -91,7 +91,7 @@ impl Mixer {
     fn insert(&mut self,channel:Channel,name:String,file:PathBuf,volume:f64,envelope:Option<Envelope>)->String{
         let id=uuid::Uuid::new_v4().to_string();
         let name_for_rule=name.clone();
-        let deck=Deck{view:DeckView{id:id.clone(),name,channel,gain:volume,fade_ms:0,retiring:false,paused:false,seek:None},file,base:volume,pos:0.0,timeline:Timeline::default(),envelope,late_rule:rule(&name_for_rule)};
+        let deck=Deck{view:DeckView{id:id.clone(),name,channel,gain:volume,fade_ms:0,retiring:false,paused:false,seek:None},file,base:volume,pos:0.0,timeline:Timeline::default(),envelope,late_rule:rule(&name_for_rule),timeline_ratio:1.0};
         match channel{
             Channel::Main=>{self.main=Some(deck);self.refresh(Instant::now(),0);}
             Channel::Exception=>{self.exception=Some(deck);self.duck=Duck::default();self.restore=None;self.refresh(Instant::now(),0);}
@@ -102,6 +102,8 @@ impl Mixer {
     pub fn seek(&mut self,pos:u64)->bool{self.seek_channel(Channel::Main,pos)}
     pub fn pause_channel(&mut self,ch:Channel,paused:bool)->bool{let deck=match ch{Channel::Main=>&mut self.main,Channel::Exception=>&mut self.exception};if let Some(d)=deck{d.view.paused=paused;true}else{false}}
     pub fn seek_channel(&mut self,ch:Channel,pos:u64)->bool{let deck=match ch{Channel::Main=>&mut self.main,Channel::Exception=>&mut self.exception};if let Some(d)=deck{let n=d.view.seek.map_or(1,|(n,_)|n.saturating_add(1));d.pos=pos as f64;d.view.seek=Some((n,pos));d.timeline=Timeline::default();self.refresh(Instant::now(),0);true}else{false}}
+    pub fn timeline_ratio(&self,id:&str)->Option<f64>{self.main.as_ref().filter(|d|d.view.id==id).map(|d|d.timeline_ratio)}
+    pub fn cancel_release(&mut self){self.release=None;}
     pub fn schedule_release(&mut self,id:&str,delay:u64,fade:u64)->bool{
         if !self.main.as_ref().is_some_and(|d|d.view.id==id){return false;}
         self.release=Some((id.to_owned(),Instant::now()+Duration::from_millis(delay),fade));true
@@ -126,6 +128,7 @@ impl Mixer {
         if let Some(d)=&mut self.main{
             let blocked=exception||self.restore.is_some();
             let timeline=d.late_rule.map_or(1.0,|r|d.timeline.ratio(r,d.pos,blocked));
+            d.timeline_ratio=timeline;
             let ratio=if exception{self.duck.ratio}else if let Some(p)=restoring.filter(|p|*p<1.0){self.duck.ratio+(timeline-self.duck.ratio)*p}else{timeline};
             let safe=d.envelope.map_or(1.0,|e|e.gain(d.pos));
             let next=(d.base*ratio*safe).clamp(0.0,1.0);

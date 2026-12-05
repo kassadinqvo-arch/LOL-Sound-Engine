@@ -12,6 +12,7 @@ mod expressions;
 mod v3_rules;
 mod v3_context;
 mod v3_audio;
+mod v3_runtime;
 mod game_source;
 mod rules;
 mod volumes;
@@ -197,6 +198,8 @@ struct App {
     shutdown: watch::Sender<bool>,
     event_store: Mutex<Option<Store>>,
     manual_v3:bool,
+    v3_live:bool,
+    v3:Mutex<v3_runtime::Engine>,
     obs_on:AtomicBool,native_on:AtomicBool,native_ready:AtomicBool,output_path:PathBuf,output_lock:Mutex<()>,
     native_device:std::sync::Mutex<Option<String>>,native_status:std::sync::Mutex<String>,
     source_config:Mutex<Option<game_source::SourceConfig>>,source_path:PathBuf,
@@ -260,6 +263,7 @@ async fn run_inputs(app: Arc<App>) {
         let (status,data,source_name)=if source.is_some(){match input{Some(i)=>(Some(i.status),i.data,Some(i.source)),None=>(None,None,None)}}else{
             let s=match client.get(&url).send().await{Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),_=>None};let name=s.as_ref().map(|_|"legacy_custom");(s,None,name)
         };
+        let extras=if app.v3_live&&source_name==Some("custom"){if let (Some(c),Some(r),Some(s),Some(_))=(&source,&mut reader,&status,&data){let port=c.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port);r.v3_extras(port,s).await}else{None}}else{None};
         if let Some(d)=&data{
           let c={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
           if let Some(c)=c{
@@ -289,7 +293,7 @@ async fn run_inputs(app: Arc<App>) {
             }
         }
         rt.snap.api_connected=status.is_some();rt.snap.source=source_name.map(str::to_owned);
-        if let Some(status)=status {
+        if let Some(status)=&status {
             rt.snap.game_time=status.lol.game_time;
             rt.snap.kill_difference=data.as_ref().and_then(bgm_policy::differential);
             rt.snap.desired_category=bgm_policy::choose(&rt.bgm_policy,rt.snap.game_time,rt.snap.kill_difference);
@@ -317,6 +321,11 @@ async fn run_inputs(app: Arc<App>) {
         if old!=serde_json::to_string(&rt.snap).ok() {app.publish(&rt);}
         let active_session=rt.snap.session.clone();rt.delayed.keep_session(active_session.as_deref());
         drop(rt);
+        if app.v3_live{
+            if let (Some(session),Some(d),Some(s),Some(e))=(&active_session,&data,&status,extras){if !ending{v3_runtime::observe(&app,session,d,s,e).await;}}
+            if ending||active_session.is_none(){v3_runtime::clear(&app).await;}
+            continue;
+        }
         for (session,event) in triggers{
             if ending&&event["event"]["EventName"]!="GameEnd"{continue;}
             let _dispatch=app.rule_dispatch.lock().await;
@@ -358,6 +367,7 @@ async fn run_delayed(app:Arc<App>){
  let mut tick=tokio::time::interval(Duration::from_millis(25));tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
  loop{tick.tick().await;if *app.shutdown.borrow(){break;}
   let _dispatch=app.rule_dispatch.lock().await;
+  if app.v3_live{v3_runtime::tick(&app).await;continue;}
   let due={let mut rt=app.runtime.lock().await;if !rt.snap.api_connected{vec![]}else{rt.delayed.due(Instant::now())}};
   if due.is_empty(){continue;}
   let catalog={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
@@ -575,7 +585,7 @@ async fn choose_folder(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):J
  }
 }
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
-    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"manual_v3":app.manual_v3,"automatic_rules":!app.manual_v3,"port":app.port(),"pid":std::process::id()}))
+    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"manual_v3":app.manual_v3,"automatic_rules":!app.manual_v3,"experimental_v3_live":app.v3_live,"port":app.port(),"pid":std::process::id()}))
 }
 async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
 async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html,include_str!("../web/Sound_Player.html")).await }
@@ -983,7 +993,8 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let args:Vec<_>=std::env::args_os().collect();
     let cfg=args.windows(2).find(|w|w[0]=="--config").map(|w|PathBuf::from(&w[1])).ok_or("use --config <path>")?;
     let config=Config::load(&std::fs::canonicalize(cfg)?)?;
-    let manual_v3=args.iter().any(|x|x=="--manual-v3");
+    let v3_live=args.iter().any(|x|x=="--v3-live");
+    let manual_v3=v3_live||args.iter().any(|x|x=="--manual-v3");
     let store=if manual_v3{let path=config.paths.events_file.clone().ok_or("missing Events.jsonc")?;let root=config.paths.event_root.clone().ok_or("missing event root")?;Some(Store::open_manual(path,root).map_err(|e|format!("Events JSONC: {e}"))?)}else{config.paths.events_file.as_ref().map(|p|Store::open(p.clone())).transpose().map_err(|e|format!("Events JSONC: {e}"))?};
 
     let port_path=background::sibling_path(&config.paths.shuffle_state,".port.json");
@@ -1003,9 +1014,9 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or_else(||config.output.clone());
     let source_path=background::sibling_path(&config.paths.shuffle_state,".source.json");
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
-    let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,appearance_lock:Mutex::new(()),bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default(),last_sync:Instant::now(),preview_obs:None,preview_windows:None}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),manual_v3,obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
+    let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,appearance_lock:Mutex::new(()),bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default(),last_sync:Instant::now(),preview_obs:None,preview_windows:None}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),manual_v3,v3_live,v3:Mutex::new(v3_runtime::Engine::default()),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
     #[cfg(windows)] {native_audio::spawn(app.clone());native_audio::spawn_preview(app.clone());}
-    if !manual_v3{tokio::spawn(run_inputs(app.clone()));}
+    if !manual_v3||v3_live{tokio::spawn(run_inputs(app.clone()));}
     tokio::spawn(run_mixer(app.clone()));
     tokio::spawn(run_resources(app.clone()));
     tokio::spawn(run_delayed(app.clone()));
