@@ -42,7 +42,7 @@ impl Rules{
   let history_counts=v["history"].as_array().map(|history|{let mut counts=HashMap::<String,u32>::new();let mut ids=std::collections::HashSet::new();for e in history{if let (Some(id),Some(name))=(e["EventID"].as_u64(),e["EventName"].as_str()){if ids.insert(id){let n=counts.entry(name.into()).or_default();*n=n.saturating_add(1);}}}counts});
   context["counts"]=json!({"events":history_counts.as_ref().unwrap_or(&self.seen),"played":self.accepted});
   let mut list:Vec<_>=c.events.iter().filter(|(id,d)|d.enabled&&d.trigger.as_ref().is_some_and(|t|t.event==name&&trigger(t,&context)&&t.max_per_game.is_none_or(|max|self.accepted.get(*id).copied().unwrap_or(0)<max))&&!self.last.get(*id).is_some_and(|last|now.saturating_duration_since(*last)<Duration::from_millis(d.cooldown.map_or(0,|x|x.0)))).collect();
-  list.sort_by(|a,b|b.1.priority.cmp(&a.1.priority).then(a.0.cmp(b.0)));
+  list.sort_by(|a,b|b.1.priority.total_cmp(&a.1.priority).then(a.0.cmp(b.0)));
   // Caller tries descending priority; only consume an accepted channel.
   list.into_iter().map(|(id,_)|id.clone()).collect()
  }
@@ -56,3 +56,5 @@ impl Rules{
  #[test]fn negation_unknown_fails(){let p:Predicate=serde_json::from_value(json!({"not":{"field":"missing","operator":"==","value":false}})).unwrap();assert_eq!(predicate(&p,&json!({})),None);}
  #[test]fn cooldown_and_priority(){let c=Catalog::parse(r#"{"events":{"A":{"display_name":"A","priority":2,"channel":"main","audio":{"mode":"files"},"trigger":{"event":"GameStart"},"cooldown":"2s"},"B":{"display_name":"B","priority":1,"channel":"main","audio":{"mode":"files"},"trigger":{"event":"GameStart"}}}}"#).unwrap();let mut r=Rules::default();let n=Instant::now();let v=json!({"event":{"EventName":"GameStart"}});assert_eq!(r.candidates(&c,&v,"1",n),vec!["A","B"]);r.accepted("A",n);assert_eq!(r.candidates(&c,&v,"1",n),vec!["B"]);assert_eq!(r.candidates(&c,&v,"2",n),vec!["A","B"]);}
 }
+
+#[cfg(test)]mod fractional_tests{use super::*;#[test]fn fractional_order(){let c=Catalog::parse(r#"{"events":{"A":{"display_name":"a","channel":"main","priority":4.25,"audio":{"mode":"files"},"trigger":{"event":"X"}},"B":{"display_name":"b","channel":"main","priority":6.5,"audio":{"mode":"files"},"trigger":{"event":"X"}},"C":{"display_name":"c","channel":"main","priority":4,"audio":{"mode":"files"},"trigger":{"event":"X"}}}}"#).unwrap();assert_eq!(Rules::default().candidates(&c,&json!({"event":{"EventName":"X"}}),"1",Instant::now()),vec!["B","A","C"]);}}

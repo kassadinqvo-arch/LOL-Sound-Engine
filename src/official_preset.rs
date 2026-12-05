@@ -74,8 +74,10 @@ pub fn add_discovered(path:&Path,root:&Path,name:&str)->Result<String,String>{
 
 pub fn document(path:&Path)->Result<Value,String>{
  let raw=if path.exists(){fs::read_to_string(path).map_err(|e|e.to_string())?}else if path.file_name().and_then(|s|s.to_str())==Some("Events.official.jsonc"){TEMPLATE.to_owned()}else{return Err(format!("找不到自訂規則：{}",path.display()));};
+ let parsed=crate::catalog::parse_jsonc(&raw)?;
+ if crate::rule_inspect::is_v3(&parsed){return Ok(json!({"text":raw,"parsed":parsed,"error":null,"preview_only":true,"notice":crate::rule_inspect::NOT_RUNNABLE}));}
  crate::catalog::Catalog::parse(&raw)?;
- Ok(json!({"text":raw,"parsed":crate::catalog::parse_jsonc(&raw)?,"error":null}))
+ Ok(json!({"text":raw,"parsed":parsed,"error":null,"preview_only":false}))
 }
 pub fn create_folders(path:&Path,root:&Path)->Result<Vec<String>,String>{
  if !root.is_absolute(){return Err("請先選擇音效總目錄".into());}

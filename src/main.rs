@@ -7,6 +7,7 @@ mod catalog;
 mod event_store;
 mod official_preset;
 mod decisions;
+mod rule_inspect;
 mod game_source;
 mod rules;
 mod volumes;

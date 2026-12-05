@@ -73,7 +73,7 @@ pub struct ExceptionDuck{pub main_percent:f64,pub restore:Seconds}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition{
- pub display_name:String,#[serde(default="enabled")]pub enabled:bool,pub channel:Channel,pub priority:u8,
+ pub display_name:String,#[serde(default="enabled")]pub enabled:bool,pub channel:Channel,pub priority:f64,
  pub audio:Audio,#[serde(default)]pub trigger:Option<Trigger>,#[serde(default)]pub cooldown:Option<Seconds>,#[serde(default)]pub late_duck:Option<LateDuck>,#[serde(default)]pub exception_duck:Option<ExceptionDuck>
 }
 #[derive(Default,Deserialize)]
@@ -95,12 +95,13 @@ fn valid_predicate(p:&Predicate,depth:usize,count:&mut usize)->bool{
 }
 impl Catalog{
  pub fn parse(text:&str)->Result<Self,String>{
-  let v:Self=serde_json::from_value(parse_jsonc(text)?).map_err(|e|e.to_string())?;
+  let raw=parse_jsonc(text)?;if crate::rule_inspect::is_v3(&raw){return Err(crate::rule_inspect::NOT_RUNNABLE.into());}
+  let v:Self=serde_json::from_value(raw).map_err(|e|e.to_string())?;
   if v.events.len()>512||v.decisions.len()>128{return Err("Too many rules".into());}
   for (id,d) in &v.decisions{if id.is_empty()||id.len()>128||!id.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_')||d.ready.is_empty()||d.conditions.is_empty()||d.ready.len()+d.conditions.len()>256||d.ready.iter().chain(d.conditions.values()).any(|c|!valid_condition(c)||c.operator=="contains"||!c.value.as_f64().is_some_and(f64::is_finite)){return Err(format!("Invalid decision: {id}"));}}
   for (id,d) in &v.events{
    if id.is_empty()||id.len()>128||!id.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_'){return Err(format!("Invalid event ID: {id}"));}
-   if d.display_name.trim().is_empty()||!(1..=7).contains(&d.priority)||!(0.0..=100.0).contains(&d.audio.volume){return Err(format!("Invalid name, priority or volume: {id}"));}
+   if d.display_name.trim().is_empty()||!d.priority.is_finite()||!(1.0..=7.0).contains(&d.priority)||!(0.0..=100.0).contains(&d.audio.volume){return Err(format!("Invalid name, priority or volume: {id}"));}
    if matches!(d.audio.mode,Mode::Folder|Mode::Mixed)&&!d.audio.folder_path.as_deref().is_some_and(lexical){return Err(format!("Missing/invalid folder: {id}"));}
    if d.audio.file_paths.iter().any(|p|!lexical(p)||!valid_mp3(p)){return Err(format!("Invalid MP3 path: {id}"));}
    if let Some(t)=&d.trigger{let mut count=t.conditions.len();if t.event.trim().is_empty()||count>256||t.conditions.iter().any(|c|!valid_condition(c))||!t.all.iter().chain(t.any.iter()).all(|p|valid_predicate(p,0,&mut count))||t.not.as_ref().is_some_and(|p|!valid_predicate(p,0,&mut count))||t.max_per_game.is_some_and(|n|n==0||n>10000)||t.delay.is_some_and(|n|n.0>300000)||t.windows.len()>32||t.windows.iter().any(|w|w.event.trim().is_empty()||w.event.len()>128||w.within.0==0||w.within.0>3600000||w.min_count>10000||w.max_count.is_some_and(|n|n<w.min_count||n>10000))||t.cancel_on_events.len()>32||t.cancel_on_events.iter().any(|n|n.trim().is_empty()||n.len()>128)||(t.level6_grace&&d.channel!=Channel::Main){return Err(format!("Invalid trigger: {id}"));}}

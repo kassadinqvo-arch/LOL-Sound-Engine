@@ -35,7 +35,7 @@ fn wake_window(hwnd:&AtomicIsize,ctx:&egui::Context){
  if !hwnd.is_null(){unsafe{ShowWindowAsync(hwnd,9);InvalidateRect(hwnd,std::ptr::null(),0);PostMessageW(hwnd,0,0,0);}}
  ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));ctx.request_repaint();
 }
-#[derive(Clone,Copy,PartialEq)]enum Page{Overview,Paths,Source,Output,Appearance,Advanced}
+#[derive(Clone,Copy,PartialEq)]enum Page{Overview,Control,Paths,Source,Output,Appearance,Advanced}
 
 #[derive(Clone,Copy,PartialEq,Eq)]
 enum Preset{Soft,Solid,Glass,Minimal,Hextech}
@@ -218,9 +218,10 @@ impl Launcher{
   if self.child.is_some(){return Err("請先停止引擎".into());}
   let absolute=path.canonicalize().map_err(|e|format!("找不到原始規則：{e}"))?;
   if !absolute.is_file(){return Err("請選擇 JSONC 檔案".into());}
-  let catalog=crate::catalog::Catalog::load(&absolute)?;
+  let doc=crate::official_preset::document(&absolute)?;let count=doc["parsed"]["events"].as_object().ok_or("缺少 events")?.len();
+  if doc["preview_only"]==true{crate::rule_inspect::inspect(&doc["parsed"],&PathBuf::from(string(&self.cfg["paths"]["event_root"])))?;}
   self.cfg["launcher"]["rules_mode"]=json!("custom");self.cfg["launcher"]["custom_rules_path"]=json!(absolute);self.cfg["paths"]["events_file"]=json!(absolute);self.asset_doc=None;
-  self.save_ui()?;Ok(catalog.events.len())
+  self.save_ui()?;self.next_assets=Instant::now();Ok(count)
  }
  fn pick_assets(&mut self,folder:bool)->Result<(),String>{
   let path=crate::official_preset::active_path(&self.root,&self.cfg);
@@ -340,6 +341,7 @@ fn nav_icon(painter:&egui::Painter,r:egui::Rect,page:Page,color:egui::Color32){
  Page::Overview=>{for (x,y) in [(-8.,-8.),(1.,-8.),(-8.,1.),(1.,1.)]{rect(x,y,7.,7.);}},
  Page::Paths=>{painter.add(egui::Shape::line(vec![pt(-8.,6.),pt(-8.,-6.),pt(-2.,-6.),pt(0.,-3.),pt(8.,-3.),pt(8.,6.),pt(-8.,6.)],s));},
  Page::Source=>{painter.circle_stroke(pt(-5.,0.),3.,s);painter.circle_stroke(pt(5.,0.),3.,s);line((-2.,0.),(2.,0.));line((-5.,-6.),(-5.,-3.));line((5.,3.),(5.,6.));},
+ Page::Control=>{for (x,h) in [(-7.,3.),(-3.,7.),(1.,5.),(5.,8.)]{line((x,-h),(x,h));}},
  Page::Output=>{painter.add(egui::Shape::line(vec![pt(-8.,-3.),pt(-4.,-3.),pt(1.,-7.),pt(1.,7.),pt(-4.,3.),pt(-8.,3.),pt(-8.,-3.)],s));painter.add(egui::Shape::line(vec![pt(4.,-5.),pt(7.,-2.),pt(7.,2.),pt(4.,5.)],s));},
  Page::Appearance=>{painter.circle_stroke(c,7.,s);painter.circle_filled(pt(-2.,-2.),1.3,color);painter.circle_filled(pt(3.,-1.),1.3,color);painter.circle_filled(pt(0.,3.),1.3,color);},
  Page::Advanced=>{for y in [-5.,0.,5.]{line((-8.,y),(8.,y));painter.circle_filled(pt(if y==0.{3.}else{-3.},y),2.3,color);}}
@@ -401,7 +403,7 @@ impl eframe::App for Launcher{
   if ctx.input(|i|i.viewport().close_requested())&&!self.exit_requested&&self.close_to_tray&&self.tray.is_some(){self.images.pause(true);ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));return;}
   if self.child.reap(){self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.status=self.failure_text();}
   self.probe(ctx);
-  if self.page==Page::Paths&&(self.asset_doc.is_none()||Instant::now()>=self.next_assets){self.next_assets=Instant::now()+Duration::from_secs(2);let path=crate::official_preset::active_path(&self.root,&self.cfg);self.asset_doc=crate::official_preset::document(&path).ok();}
+  if matches!(self.page,Page::Paths|Page::Control)&&(self.asset_doc.is_none()||Instant::now()>=self.next_assets){self.next_assets=Instant::now()+Duration::from_secs(2);let path=crate::official_preset::active_path(&self.root,&self.cfg);let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));self.asset_doc=Some(match crate::official_preset::document(&path){Ok(mut doc)=>{if doc["preview_only"]==true{match crate::rule_inspect::inspect(&doc["parsed"],&root){Ok(v)=>doc["inspection"]=v,Err(e)=>doc["error"]=json!(e)}}doc},Err(e)=>json!({"error":e})});}
   ctx.request_repaint_after(Duration::from_millis(350));
   let acrylic=(self.appearance.acrylic,self.light,self.custom_title);
   if self.acrylic_attempt!=Some(acrylic){self.acrylic_attempt=Some(acrylic);match crate::native_appearance::acrylic(frame,acrylic.0,acrylic.1,acrylic.2){Ok(())=>self.acrylic_active=acrylic.0,Err(e)=>{self.acrylic_active=false;if acrylic.0{self.status=e;}}}}
@@ -410,7 +412,7 @@ impl eframe::App for Launcher{
   if self.custom_title{let mut caption=Palette::new(self.light,self.preset);caption.accent=p.accent;title_bar(ctx,caption);}
   egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
-   for (page,name) in [(Page::Overview,"總覽"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
+   for (page,name) in [(Page::Overview,"總覽"),(Page::Control,"音效控制"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v1.0.0 RC1  /  正式版候選");ui.separator();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{"服務已就緒"}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
   });
   egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(22,12))).show(ctx,|ui|{
@@ -451,6 +453,11 @@ impl eframe::App for Launcher{
       });
       section(ui,p,"OBS 播放網址","",|ui|{let url=format!("{}/player",self.origin());ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(&url).monospace().color(p.accent).size(12.));if action(ui,p,"複製",true,ActionStyle::Ghost).clicked(){ctx.copy_text(url);self.status=if self.ready{"已複製 OBS 網址".into()}else{"已複製；引擎啟動後網址才可使用".into()};}});});
      },
+     Page::Control=>{
+      heading(ui,p,"音效控制","分類式事件及素材檢視");
+      ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件、音效池或檔名"));if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();}});
+      if let Some(doc)=self.asset_doc.as_ref(){if doc["preview_only"]==true{v3_control(ui,p,doc,&self.asset_filter);}else if let Some(e)=doc["error"].as_str(){muted(ui,p,e);}else{muted(ui,p,"一般規則請使用現有網頁控制台的個別音效測試；新版原生播放控制尚待接入。");}}
+     },
      Page::Paths=>{
       heading(ui,p,"音效資源","選擇總目錄，讓引擎管理事件與背景音樂資料夾。");
       section(ui,p,"音效總目錄","啟動引擎時自動建立中文事件及背景音樂分類。",|ui|{
@@ -480,6 +487,7 @@ impl eframe::App for Launcher{
       });
       section(ui,p,"個別事件素材","自動讀取目前規則，依 MAIN／EXCEPTION 分類。可在停止引擎時設定素材。",|ui|{
        ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件名稱／ID").desired_width(250.));if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();}});
+       if let Some(doc)=self.asset_doc.as_ref(){if let Some(e)=doc["error"].as_str(){muted(ui,p,format!("規則載入失敗：{e}"));return;}if doc["preview_only"]==true{v3_control(ui,p,doc,&self.asset_filter);return;}}
        let rows:Vec<(String,Value)>=self.asset_doc.as_ref().and_then(|d|d["parsed"]["events"].as_object()).map(|o|o.iter().map(|(k,v)|(k.clone(),v.clone())).collect()).unwrap_or_default();
        let filter=self.asset_filter.trim().to_lowercase();let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));let editable=self.ready||!running;
        muted(ui,p,format!("共 {} 個事件",rows.len()));
@@ -610,5 +618,33 @@ impl eframe::App for Launcher{
    });
   });
   if self.custom_title{resize_edges(ctx);}
+ }
+}
+
+fn v3_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str){
+ muted(ui,p,crate::rule_inspect::NOT_RUNNABLE);
+ if let Some(e)=doc["error"].as_str(){ui.label(egui::RichText::new(e).color(rgb(233,140,115)));return;}
+ let Some(rows)=doc["inspection"]["events"].as_array()else{return;};
+ muted(ui,p,format!("共 {} 個事件 · 規則檢視模式",rows.len()));
+ let needle=filter.trim().to_lowercase();
+ for channel in ["main","exception"]{
+  egui::CollapsingHeader::new(channel.to_uppercase()).id_salt(("v3channel",channel)).default_open(true).show(ui,|ui|{
+   for row in rows.iter().filter(|r|r["channel"]==channel&&(needle.is_empty()||r.to_string().to_lowercase().contains(&needle))){
+    let id=string(&row["id"]);let title=format!("{} · {}{}",string(&row["display_name"]),id,if row["priority"].is_number(){format!(" · Level {}",row["priority"])}else{String::new()});
+    egui::CollapsingHeader::new(title).id_salt(("v3event",&id)).default_open(!needle.is_empty()).show(ui,|ui|{
+     muted(ui,p,format!("觸發來源：{}",string(&row["source"])));
+     if let Some(pools)=row["pools"].as_array(){for pool in pools{
+      let pool_id=string(&pool["id"]);let count=pool["files"].as_array().map_or(0,Vec::len);
+      egui::CollapsingHeader::new(format!("{pool_id} · {count} 首")).id_salt(("v3pool",&id,&pool_id)).default_open(!needle.is_empty()).show(ui,|ui|{
+       if let Some(dir)=pool["directory"].as_str(){muted(ui,p,dir);if ui.button("開啟資料夾").clicked()&&std::path::Path::new(dir).is_dir(){let _=Command::new("explorer.exe").arg(dir).spawn();}}
+       if let Some(warnings)=pool["warnings"].as_array(){for w in warnings{muted(ui,p,string(w));}}
+       if let Some(files)=pool["files"].as_array(){for file in files{let path=string(&file["path"]);let name=std::path::Path::new(&path).file_name().and_then(|s|s.to_str()).unwrap_or(&path);
+        ui.horizontal_wrapped(|ui|{ui.label(name);muted(ui,p,if file["exists"]==true{"已找到"}else{"檔案不存在"});});muted(ui,p,path);
+       }}
+      });
+     }}
+    });
+   }
+  });
  }
 }
