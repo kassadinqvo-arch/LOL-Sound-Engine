@@ -421,6 +421,39 @@ async fn set_volumes(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Jso
  if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
  change_volume(&app,edit).await
 }
+fn profile_path(app:&App)->PathBuf{app.config.paths.handoff_profiles.clone().unwrap_or_else(||background::sibling_path(&app.config.paths.shuffle_state,".handoff.json"))}
+fn load_profiles(app:&App)->Result<Profiles,String>{let path=profile_path(app);if !path.exists()&&app.config.paths.handoff_profiles.is_none(){return Ok(Profiles::default());}Profiles::load(Some(&path))}
+fn editor_origin(app:&App,headers:&HeaderMap)->bool{headers.get("origin").and_then(|v|v.to_str().ok())==Some(format!("http://127.0.0.1:{}",app.config.server.port).as_str())}
+async fn profiles_get(State(app):State<Arc<App>>)->Response{
+ match load_profiles(&app){Ok(p)=>Json(json!({"profiles":p})).into_response(),Err(e)=>(StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()}
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct ProfileEdit{expected:Value,profiles:Profiles}
+async fn profiles_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<ProfileEdit>)->Response{
+ if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
+ let _guard=app.rule_dispatch.lock().await;
+ if let Err(e)=edit.profiles.validate(){return (StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response();}
+ let current=match load_profiles(&app){Ok(p)=>json!(p),Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()};
+ if current!=edit.expected{return (StatusCode::CONFLICT,Json(json!({"error":"Profile changed; reload"}))).into_response();}
+ match background::save_state(&edit.profiles,&profile_path(&app)){Ok(())=>Json(json!({"ok":true,"profiles":edit.profiles})).into_response(),Err(e)=>(StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))).into_response()}
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct PlanPreview{old:String,new:String,position_ms:u64,duration_ms:u64,#[serde(default)]level6:bool,profiles:Profiles}
+async fn profiles_preview(State(app):State<Arc<App>>,headers:HeaderMap,Json(v):Json<PlanPreview>)->Response{
+ if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
+ if let Err(e)=v.profiles.validate(){return (StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response();}
+ Json(json!({"plan":v.profiles.auto(&v.old,&v.new,v.position_ms),"grace":if v.level6{v.profiles.grace(Some((&v.old,v.position_ms,v.duration_ms)),&v.new)}else{None}})).into_response()
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct RulePreview{catalog:Value,events:Vec<Value>}
+async fn rule_preview(State(app):State<Arc<App>>,headers:HeaderMap,Json(v):Json<RulePreview>)->Response{
+ if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
+ if v.events.len()>256{return StatusCode::BAD_REQUEST.into_response();}
+ let c=match Catalog::parse(&v.catalog.to_string()){Ok(c)=>c,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()};
+ let mut rules=rules::Rules::default();let now=Instant::now();let mut results=vec![];
+ for event in v.events{let candidates=rules.candidates(&c,&event,"simulation",now);let mut accepted=vec![];for channel in [Channel::Main,Channel::Exception]{if let Some(id)=candidates.iter().find(|id|c.events.get(*id).is_some_and(|d|d.channel==channel)){rules.accepted(id,now);accepted.push(id.clone());}}results.push(json!({"candidates":candidates,"simulated_accepted":accepted}));}
+ Json(json!({"results":results,"note":"Rule-only simulation; no playback, delay, or resource validation"})).into_response()
+}
 async fn get_event_document(State(app):State<Arc<App>>)->Response{
  let mut guard=app.event_store.lock().await;
  match guard.as_mut(){Some(s)=>Json(s.document()).into_response(),None=>(StatusCode::NOT_FOUND,Json(json!({"error":"Events file not configured"}))).into_response()}
@@ -502,7 +535,7 @@ async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Js
             let mut rt=app.runtime.lock().await;
             if channel==Channel::Main{rt.pending_cross=None;}
             if let Some(level6)=auto_mode{
-                let profiles=match Profiles::load(app.config.paths.handoff_profiles.as_deref()){Ok(p)=>p,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"reason":e}))).into_response()};
+                let profiles=match load_profiles(&app){Ok(p)=>p,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"reason":e}))).into_response()};
                 let current=rt.snap.event_decks.iter().find(|d|d.channel==Channel::Main&&!d.retiring).cloned();
                 let pos=current.as_ref().and_then(|d|rt.journal.position(&d.id));
                 if level6 {if let Some(g)=profiles.grace(current.as_ref().zip(pos).map(|(d,(p,len))|(d.name.as_str(),p,len)),&name){
@@ -672,7 +705,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     tokio::spawn(run_mixer(app.clone()));
     tokio::spawn(run_resources(app.clone()));
     tokio::spawn(run_delayed(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/profiles",get(profiles_get).post(profiles_set)).route("/api/profiles/preview",axum::routing::post(profiles_preview)).route("/api/rules/preview",axum::routing::post(rule_preview)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
     axum::serve(listener,router).with_graceful_shutdown(async move{while !*shutdown_rx.borrow(){if shutdown_rx.changed().await.is_err(){break;}}}).await?;
     Ok(())
 }

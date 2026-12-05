@@ -33,7 +33,7 @@ impl Store{
   self.good.clone()
  }
  pub fn document(&mut self)->serde_json::Value{
-  self.refresh();serde_json::json!({"text":self.last_seen,"last_good":self.good_text,"error":self.error})
+  self.refresh();serde_json::json!({"text":self.last_seen,"last_good":self.good_text,"error":self.error,"parsed":crate::catalog::parse_jsonc(&self.good_text).ok()})
  }
  pub fn save(&mut self,expected:&str,new:&str)->Result<(),SaveError>{
   if new.len() as u64>LIMIT{return Err(SaveError::Invalid("Events file exceeds 1 MiB".into()));}

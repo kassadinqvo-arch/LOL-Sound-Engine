@@ -1,10 +1,10 @@
 use crate::events::Envelope;
 use serde::{Deserialize,Serialize};
 use std::{collections::BTreeMap,path::Path};
-#[derive(Clone,Default,Deserialize)]
+#[derive(Clone,Default,Deserialize,Serialize)]
 #[serde(default)]
 pub struct Profile {pub voice_start_ms:u64,pub voice_end_ms:u64,pub handoff_window_ms:u64,pub safe_cuts_ms:Vec<u64>,pub level6_grace_enabled:bool,pub level6_grace_window_ms:Option<u64>}
-#[derive(Deserialize)]
+#[derive(Deserialize,Serialize)]
 #[serde(default)]
 pub struct Profiles {pub sounds:BTreeMap<String,Profile>,pub incoming_safe_zone_start_gain_pct:f64,pub incoming_safe_zone_pre_voice_gain_pct:f64,pub incoming_safe_zone_final_ramp_ms:u64,pub level6_grace_window_ms:u64,pub emergency_fade_ms:u64,pub clean_fade_ms:u64,pub natural_fade_ms:u64,pub safe_cut_fade_ms:u64}
 impl Default for Profiles{fn default()->Self{Self{sounds:BTreeMap::new(),incoming_safe_zone_start_gain_pct:8.0,incoming_safe_zone_pre_voice_gain_pct:80.0,incoming_safe_zone_final_ramp_ms:100,level6_grace_window_ms:10000,emergency_fade_ms:150,clean_fade_ms:120,natural_fade_ms:120,safe_cut_fade_ms:120}}}
@@ -13,6 +13,11 @@ pub struct Plan {pub method:&'static str,pub reason:&'static str,pub cut_delay_m
 #[derive(Clone,Serialize)]
 pub struct Grace {pub total_grace_ms:u64,pub cross_start_delay_ms:u64,pub cross_ms:u64,pub early_release:Option<Plan>,pub incoming_envelope:Option<Envelope>}
 impl Profiles {
+ pub fn validate(&self)->Result<(),String>{
+ if self.sounds.len()>512||!(0.0..=100.0).contains(&self.incoming_safe_zone_start_gain_pct)||!(self.incoming_safe_zone_start_gain_pct..=100.0).contains(&self.incoming_safe_zone_pre_voice_gain_pct)||self.incoming_safe_zone_final_ramp_ms>5000||self.level6_grace_window_ms>60000||[self.emergency_fade_ms,self.clean_fade_ms,self.natural_fade_ms,self.safe_cut_fade_ms].iter().any(|v|*v>10000){return Err("invalid global handoff settings".into());}
+ for (id,p) in &self.sounds{if id.is_empty()||id.len()>128||!id.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_')||p.voice_start_ms>60000||p.voice_end_ms<p.voice_start_ms||p.voice_end_ms>3600000||p.handoff_window_ms>10000||p.level6_grace_window_ms.is_some_and(|v|v>60000)||p.safe_cuts_ms.len()>256||p.safe_cuts_ms.iter().any(|v|*v<p.voice_start_ms||*v>p.voice_end_ms){return Err(format!("invalid handoff profile: {id}"));}}
+ Ok(())
+ }
  pub fn load(path:Option<&Path>)->Result<Self,String>{match path{None=>Ok(Self::default()),Some(p)=>std::fs::read_to_string(p).map_err(|_|"profile unavailable".into()).and_then(|s|serde_json::from_str(&s).map_err(|_|"invalid profile JSON".into()))}}
  fn profile(&self,name:&str)->Option<Profile>{
   let key=name.trim().to_uppercase();
