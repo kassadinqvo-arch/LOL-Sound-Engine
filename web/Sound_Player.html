@@ -107,14 +107,15 @@ setInterval(()=>{
       ws.send(JSON.stringify({action:"event_position",epoch,playback_id:id,position_ms:Math.round(d.audio.currentTime*1000),duration_ms:Number.isFinite(d.audio.duration)?Math.round(d.audio.duration*1000):0}));
   }
 },100);
-let listenAudio=null,listenId=null;
+let listenAudio=null,listenId=null,listenPending=null;
+function flushListen(){if(listenPending&&ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify(listenPending));}
 function receiveListen(s){
  const v=s.preview_obs;
- if(!v||v.id!==listenId){if(listenAudio){listenAudio.pause();listenAudio.removeAttribute('src');listenAudio.load();}listenAudio=null;listenId=null;}
+ if(!v||v.id!==listenId){if(listenAudio){listenAudio.pause();listenAudio.removeAttribute('src');listenAudio.load();}listenAudio=null;listenId=null;listenPending=null;}
  if(!v)return;
  if(!listenAudio){const a=new Audio('/listen-audio/'+encodeURIComponent(v.id));listenAudio=a;listenId=v.id;
- const end=()=>{if(listenAudio===a&&ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify({action:'preview_ended',preview_id:v.id}));};a.onended=end;a.onerror=end;a.volume=Math.max(0,Math.min(1,v.gain));a.play().catch(end);
- }else listenAudio.volume=Math.max(0,Math.min(1,v.gain));
+ const end=()=>{if(listenAudio===a){listenPending={action:'preview_ended',preview_id:v.id};flushListen();}};a.onended=end;a.onerror=end;a.volume=Math.max(0,Math.min(1,v.gain));a.play().catch(end);
+ }else{listenAudio.volume=Math.max(0,Math.min(1,v.gain));flushListen();}
 }
 let playGeneration=0,bgSeek=null;
 function bgControls(s){if(s.background_seek&&bgSeek!==s.background_seek[0]){bgSeek=s.background_seek[0];alignAudio(audio,s.background_seek[1],true);}if(s.background_paused)audio.pause();else if(audio.paused&&!audio.ended)audio.play().catch(console.error); }
@@ -136,9 +137,10 @@ async function receive(s){
     try{await Promise.race([context.resume(),new Promise((_,reject)=>setTimeout(()=>reject(new Error("resume timeout")),1000))]);}
     catch(e){if(generation!==playGeneration)return;nativeFallback();}
   }
-  if(generation!==playGeneration)return;
-  try{if(!s.background_paused)await audio.play();}catch(e){if(generation===playGeneration&&e.name!=="AbortError")report("failed");return;}
-  if(generation===playGeneration&&latest.active&&latest.track_id===track)ramp(latest.gain,latest.fade_ms);
+  if(generation!==playGeneration||!latest.active||latest.track_id!==track)return;
+  // Settings may change while AudioContext resumes. Honor the current snapshot.
+  try{if(!latest.background_paused)await audio.play();else audio.pause();}catch(e){if(generation===playGeneration&&e.name!=="AbortError")report("failed");return;}
+  if(generation===playGeneration&&latest.active&&latest.track_id===track){if(latest.background_paused)audio.pause();ramp(latest.gain,latest.fade_ms);}
 }
 function connect(){
   const socket=new WebSocket((location.protocol==="https:"?"wss://":"ws://")+location.host+"/ws/background-preview");ws=socket;
