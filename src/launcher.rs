@@ -155,6 +155,14 @@ impl Launcher{
   let ok=response.status().is_success();let v=response.json::<Value>().map_err(|e|e.to_string())?;
   if ok{Ok(v)}else{Err(v["error"].as_str().unwrap_or("操作失敗").into())}
  }
+ fn reload_after_import(&mut self)->Result<(),String>{
+  let raw=std::fs::read_to_string(&self.path).map_err(|e|e.to_string())?;self.cfg=crate::catalog::parse_jsonc(&raw)?;
+  let state=self.state_path();for (key,suffix) in [("output",".output.json"),("source",".source.json"),("server_port",".port.json")]{if let Ok(raw)=std::fs::read_to_string(crate::background::sibling_path(&state,suffix)){if let Ok(v)=serde_json::from_str::<Value>(&raw){if key=="server_port"{self.cfg["server"]["port"]=v;}else{self.cfg[key]=v;}}}}
+  let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if !root.as_os_str().is_empty()&&root.is_relative(){self.cfg["paths"]["event_root"]=json!(self.root.join(root));}
+  self.port_edit=self.port();self.close_to_tray=self.cfg["launcher"]["close_to_tray"].as_bool().unwrap_or(true);self.light=self.cfg["launcher"]["theme"]=="light";self.preset=Preset::read(&self.cfg["launcher"]["style"]);self.appearance_dirty=false;self.sync_appearance(Appearance::load(&state));self.asset_doc=None;Ok(())
+ }
+ fn export_settings(&mut self)->Result<(),String>{if self.child.is_some(){return Err("請先停止引擎".into());}let Some(target)=rfd::FileDialog::new().set_file_name("LOL_Sound_Engine_Settings.json").add_filter("Settings bundle",&["json"]).save_file()else{return Ok(())};self.save_ui()?;crate::settings_backup::export(&self.root,&target)}
+ fn import_settings(&mut self)->Result<String,String>{if self.child.is_some(){return Err("請先停止引擎".into());}let Some(source)=rfd::FileDialog::new().add_filter("Settings bundle",&["json"]).pick_file()else{return Ok("已取消".into())};if rfd::MessageDialog::new().set_title("匯入／還原設定").set_description("匯入會替換同名設定文件，先自動備份現況。素材本身不會被修改。").set_buttons(rfd::MessageButtons::YesNo).show()!=rfd::MessageDialogResult::Yes{return Ok("已取消".into());}let backup=crate::settings_backup::import(&self.root,&source)?;self.reload_after_import()?;Ok(format!("已匯入設定，原設定備份：{}",backup.display()))}
  fn state_path(&self)->PathBuf{self.root.join("Data").join("shuffle.json")}
  fn palette(&self)->Palette{let mut p=Palette::new(self.light,self.preset);if let Some([r,g,b])=self.appearance.accent{p.accent=rgb(r,g,b);}p.card=p.card.gamma_multiply(self.appearance.card_opacity);if self.acrylic_active{p.bg=p.bg.gamma_multiply(0.35);p.side=p.side.gamma_multiply(0.55);}p}
  fn sync_appearance(&mut self,a:Appearance){if self.appearance_dirty||!a.valid(){return;}self.appearance_base=a.clone();self.appearance=a;if self.appearance.linked{self.light=self.appearance.theme=="light";self.preset=Preset::read(&json!(self.appearance.style));}}
@@ -456,6 +464,13 @@ impl eframe::App for Launcher{
       section(ui,p,"本機服務","預覽版保留 18787，避免干擾原本的 8787。",|ui|{
        ui.horizontal(|ui|{ui.label("本機 Port");ui.add(egui::DragValue::new(&mut self.port_edit).range(1024..=65535));if action(ui,p,"套用 Port",self.port_edit!=self.port(),ActionStyle::Primary).clicked(){self.status=match self.apply_port(){Ok(())=>"Port 已切換；OBS 請更新網址".into(),Err(e)=>e};}});
        muted(ui,p,"先綁定新 Port；若失敗保留舊服務。OBS 瀏覽器來源需更新網址。");
+      });
+      section(ui,p,"設定備份與還原","停止引擎後匯出／匯入本機設定。保留 JSONC 原文，媒體素材本身不包含在備份。",|ui|{
+       ui.horizontal_wrapped(|ui|{
+        if action(ui,p,"匯出設定",!running,ActionStyle::Secondary).clicked(){self.status=match self.export_settings(){Ok(())=>"匯出操作完成".into(),Err(e)=>e};}
+        if action(ui,p,"匯入／還原設定",!running,ActionStyle::Secondary).clicked(){self.status=match self.import_settings(){Ok(s)=>s,Err(e)=>e};}
+        if ui.button("開啟備份目錄").clicked(){let path=self.root.join("Data");let _=std::fs::create_dir_all(&path);let _=Command::new("explorer.exe").arg(path).spawn();}
+       });
       });
       section(ui,p,"視窗行為","引擎可在系統匣背景運行。",|ui|{if self.tray.is_some(){toggle(ui,p,&mut self.close_to_tray,"關閉視窗時縮至系統匣");if ui.button("縮至系統匣").clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}else{muted(ui,p,"系統匣不可用，關閉視窗會停止引擎。");}if primary(ui,p,"保存介面與設定",true).clicked(){if running{self.sync_live();}self.status=match self.save_ui(){Ok(())=>"已保存".into(),Err(e)=>e};}if action(ui,p,"完全退出",true,ActionStyle::Danger).clicked(){self.exit_requested=true;self.stop();ctx.send_viewport_cmd(egui::ViewportCommand::Close);}});
      }

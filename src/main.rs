@@ -18,6 +18,7 @@ use volumes::{Volumes,Edit as VolumeEdit};
 #[cfg(windows)] mod launcher;
 #[cfg(windows)] mod brand_icon;
 #[cfg(windows)] mod native_appearance;
+#[cfg(windows)] mod settings_backup;
 use std::sync::atomic::{AtomicBool,AtomicU16,Ordering};
 use event_store::{Store,SaveError};
 use catalog::Catalog;
