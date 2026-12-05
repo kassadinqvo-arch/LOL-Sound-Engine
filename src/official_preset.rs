@@ -4,8 +4,7 @@ use std::{path::{Path,PathBuf},collections::BTreeMap,fs,io::Write};
 pub const TEMPLATE:&str=include_str!("../Events.official.example.jsonc");
 pub fn active_path(root:&Path,cfg:&Value)->PathBuf{
  let custom=root.join("Events.jsonc");
- let default_custom=custom.exists()&&fs::read_to_string(&custom).ok().and_then(|s|crate::catalog::Catalog::parse(&s).ok()).is_none_or(|c|!c.events.is_empty());
- let official=cfg["launcher"]["rules_mode"].as_str().map_or(!default_custom,|s|s=="official");
+ let official=cfg["launcher"]["rules_mode"].as_str().map(|s|s=="official").unwrap_or_else(||!custom.exists()||fs::read_to_string(&custom).ok().and_then(|s|crate::catalog::Catalog::parse(&s).ok()).is_some_and(|c|c.events.is_empty()));
  if official{root.join("Events.official.jsonc")}else{custom}
 }
 pub fn ensure(path:&Path)->Result<(),String>{
@@ -42,3 +41,14 @@ pub fn add_discovered(path:&Path,root:&Path,name:&str)->Result<String,String>{
  Ok(id)
 }
 #[cfg(test)]mod tests{use super::*;#[test]fn template_and_discovery(){let c=crate::catalog::Catalog::parse(TEMPLATE).unwrap();assert!(c.events.len()>44);let known=c.events.values().filter_map(|d|d.trigger.as_ref().map(|t|t.event.clone())).collect();let mut found=Discovery::new();let data=json!({"events":{"Events":[{"EventName":"GameStart"},{"EventName":"NewRiotEvent","PrivateValue":"do not persist"}]}});assert!(discover(&mut found,&data,&known));assert!(!found.contains_key("GameStart"));assert_eq!(found["NewRiotEvent"]["PrivateValue"],"string");assert!(!discover(&mut found,&data,&known));}}
+
+pub fn document(path:&Path)->Result<Value,String>{
+ let raw=if path.exists(){fs::read_to_string(path).map_err(|e|e.to_string())?}else if path.file_name().and_then(|s|s.to_str())==Some("Events.official.jsonc"){TEMPLATE.to_owned()}else{include_str!("../Events.template.jsonc").to_owned()};
+ crate::catalog::Catalog::parse(&raw)?;
+ Ok(json!({"text":raw,"parsed":crate::catalog::parse_jsonc(&raw)?,"error":null}))
+}
+pub fn create_folders(path:&Path,root:&Path)->Result<Vec<String>,String>{
+ if !root.is_absolute(){return Err("請先選擇音效總目錄".into());}
+ ensure(path)?;crate::catalog::Catalog::load(path)?.create_folders(root)
+}
+#[cfg(test)]mod add_tests{use super::*;#[test]fn new_rule_preserves_existing_document(){let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&dir).unwrap();let path=dir.join("Events.official.jsonc");let root=dir.join("audio");ensure(&path).unwrap();let raw=fs::read_to_string(&path).unwrap();let n=crate::catalog::Catalog::parse(&raw).unwrap().events.len();assert_eq!(add_discovered(&path,&root,"NewRiotEvent").unwrap(),"OFFICIAL_NEWRIOTEVENT");let updated=fs::read_to_string(&path).unwrap();assert!(updated.contains("官方事件基礎範本"));assert_eq!(crate::catalog::Catalog::parse(&updated).unwrap().events.len(),n+1);assert!(root.join("官方事件/新發現/NewRiotEvent").is_dir());assert!(add_discovered(&path,&root,"NewRiotEvent").is_err());fs::remove_dir_all(dir).unwrap();}}

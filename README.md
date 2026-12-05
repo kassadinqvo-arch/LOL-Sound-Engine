@@ -5,14 +5,14 @@ Windows x64 可攜式 Rust 音效引擎。這是正式版候選核心，不包�
 ## 使用方式
 1. 解壓縮完整程式包，執行 LOL_Sound_Engine.exe。
 2. 音效資源：選擇音效總目錄，七種 BGM 可各自指定資料夾；選擇 game.cfg 以唯讀方式取得遊戲音樂音量。
-3. 在 EXE 同一資料夾放入 Events.jsonc，或在音效資源匯入。新安裝建立空白事件表，不會播放範例事件；現有規則不會覆蓋。Events.example.jsonc 只是語法示例。
+3. 選擇官方基礎範本，套用並建立 66 個音效分類（16 種原始事件）；將 MP3 放進對應資料夾即可。新安裝預設官方範本。進階使用者可匯入 Events.jsonc，原規則不覆蓋，兩個範本可獨立切換。
 4. 事件來源：預設 Riot 2999；可選既有自訂 API Manager，後者須自行運行。
 5. 音訊輸出：WASAPI、OBS 或雙輸出。預設 OBS 播放網址 http://127.0.0.1:18787/player（若啟用 OBS）；網頁管理 http://127.0.0.1:18787/。避免雙重收音。
 6. 啟動引擎。規則檔可熱更新，無效編輯保留最近有效規則。匯入規則前停止引擎。
-7. 更新 EXE 前完全退出；保留 Settings.jsonc、Events.jsonc、Data 及個人音效素材。不要同時啟用舊 Python 音效伺服器。
+7. 更新 EXE 前完全退出；保留 Settings.jsonc、Events.jsonc、Events.official.jsonc、Data 及個人音效素材。不要同時啟用舊 Python 音效伺服器。
 
 ## 設定
-- Events.jsonc：事件定義、觸發條件、優先級、時間、音量及素材。
+- Events.official.jsonc：官方基礎規則；Events.jsonc：自訂規則。同一時間僅執行選定的一個檔案。兩者都支援相同 JSONC 語法。官方範本不依賴自訂 API Manager。未知 EventName 與欄位型態記錄在 Data/DiscoveredEvents.json，停止引擎後可從事件來源頁新增對應規則及資料夾。
 - Settings.jsonc：路徑、API、輸出與 Port；介面保存保留未修改欄位與註解。
 - Data：音量、交接、BGM、外觀、歷史及 engine.log。
 - 個別事件支援相對路徑及明確指定的絕對 MP3／資料夾；相對路徑不得跳出音效總目錄，絕對資料夾須已存在。

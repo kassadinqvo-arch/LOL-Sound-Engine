@@ -158,7 +158,7 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let (probe_tx,probe_rx)=mpsc::channel();
  let event_root=PathBuf::from(string(&cfg["paths"]["event_root"]));if !event_root.as_os_str().is_empty()&&event_root.is_relative(){cfg["paths"]["event_root"]=json!(root.join(event_root));}
  let worker=OwnedWorker::default();let hwnd=Arc::new(AtomicIsize::new(0));let (media_tx,media_rx)=mpsc::channel();
- let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,appearance_base:appearance.clone(),appearance,appearance_dirty:false,acrylic_active:false,acrylic_attempt:None,images:crate::native_appearance::Images::default(),asset_doc:None,asset_id:String::new(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:worker.clone(),hwnd:hwnd.clone(),media_tx,media_rx,media_busy:false,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
+ let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,appearance_base:appearance.clone(),appearance,appearance_dirty:false,acrylic_active:false,acrylic_attempt:None,images:crate::native_appearance::Images::default(),asset_doc:None,asset_id:String::new(),asset_filter:String::new(),next_assets:Instant::now(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:worker.clone(),hwnd:hwnd.clone(),media_tx,media_rx,media_busy:false,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
  eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_decorations(!custom_title).with_transparent(true).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx,worker,hwnd){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
 }
 fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hwnd:Arc<AtomicIsize>)->Result<TrayIcon,Box<dyn std::error::Error>>{
@@ -178,7 +178,7 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hw
  Ok(tray)
 }
 struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>,appearance:Option<Appearance>}
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,asset_id:String,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,asset_id:String,asset_filter:String,next_assets:Instant,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 const BGM_CATEGORIES:[(&str,&str);6]=[("advantage_12","12分鐘順風"),("disadvantage_12","12分鐘逆風"),("advantage_22","22分鐘順風"),("disadvantage_22","22分鐘逆風"),("advantage_32","32分鐘順風"),("disadvantage_32","32分鐘逆風")];
 fn choose_bgm(ui:&mut egui::Ui,label:&str,value:&mut Value,root:&std::path::Path,default:&str){
  ui.label(label);ui.horizontal_wrapped(|ui|{let mut raw=string(value);if ui.add(egui::TextEdit::singleline(&mut raw).desired_width(290.)).changed(){*value=json!(raw);}
@@ -215,7 +215,9 @@ impl Launcher{
   std::thread::spawn(move||{let results=paths.iter().map(|p|appearance::add_file(&state,p)).collect();let _=tx.send(results);ctx.request_repaint();});Ok(())
  }
  fn pick_assets(&mut self,folder:bool)->Result<(),String>{
-  let doc=self.api("/api/preview/event-document",None)?;if doc["error"].is_string(){return Err("請先修復 Events.jsonc".into());}
+  let path=crate::official_preset::active_path(&self.root,&self.cfg);
+  if !self.ready&&self.child.is_some(){return Err("請等待引擎就緒".into());}
+  let doc=if self.ready{self.api("/api/preview/event-document",None)?}else{crate::official_preset::ensure(&path)?;crate::official_preset::document(&path)?};if doc["error"].is_string(){return Err("請先修復 Events.jsonc".into());}
   let root=PathBuf::from(string(&self.cfg["paths"]["event_root"])).canonicalize().map_err(|e|e.to_string())?;
   let mut audio=doc["parsed"]["events"][&self.asset_id]["audio"].clone();if !audio.is_object(){return Err("請先選擇事件".into());}
   let relative=|p:PathBuf|->Result<String,String>{let p=p.canonicalize().map_err(|e|e.to_string())?;Ok(if let Ok(rel)=p.strip_prefix(&root){if rel.as_os_str().is_empty(){".".into()}else{rel.to_string_lossy().replace('\\',"/")}}else{p.to_string_lossy().into_owned()})};
@@ -223,8 +225,15 @@ impl Launcher{
   else{let Some(paths)=rfd::FileDialog::new().set_directory(&root).add_filter("MP3",&["mp3"]).pick_files()else{return Ok(())};let paths=paths.into_iter().map(relative).collect::<Result<Vec<_>,_>>()?;audio["file_paths"]=json!(paths);audio["mode"]=json!(if audio["folder_path"].is_string(){"mixed"}else{"files"});}
   // Only the audio object's comments may be reformatted; native user explicitly confirms.
   if !rfd::MessageDialog::new().set_title("保存素材").set_description("保存所選素材？此事件 audio 區塊會重新格式化，其他設定與註解保留。").set_buttons(rfd::MessageButtons::YesNo).show().eq(&rfd::MessageDialogResult::Yes){return Ok(());}
-  self.api("/api/assets",Some(&json!({"expected":doc["text"],"id":self.asset_id,"audio":audio})))?;
-  self.asset_doc=Some(self.api("/api/preview/event-document",None)?);Ok(())
+  if self.ready{
+   self.api("/api/assets",Some(&json!({"expected":doc["text"],"id":self.asset_id,"audio":audio})))?;
+  }else{
+   let raw=doc["text"].as_str().ok_or("missing document")?;
+   let updated=crate::jsonc_edit::audio(raw,&self.asset_id,&audio)?;
+   let mut store=crate::event_store::Store::open(path.clone())?;
+   store.save(raw,&updated).map_err(|e|match e{crate::event_store::SaveError::Conflict=>"規則已修改，請重新讀取".into(),crate::event_store::SaveError::Invalid(s)|crate::event_store::SaveError::Io(s)=>s})?;
+  }
+  self.asset_doc=Some(crate::official_preset::document(&path)?);Ok(())
  }
  fn apply_port(&mut self)->Result<(),String>{
   let port=self.port_edit;if port==self.port(){return Ok(());}
@@ -272,6 +281,7 @@ impl Launcher{
   self.cfg["launcher"]["style"]=json!(self.preset.key());
   self.cfg["launcher"]["custom_title"]=json!(self.custom_title);
   self.cfg["launcher"]["close_to_tray"]=json!(self.close_to_tray);
+  let path=crate::official_preset::active_path(&self.root,&self.cfg);if path.is_file(){self.cfg["paths"]["events_file"]=json!(path);}
   crate::jsonc_edit::save_settings(&self.path,&self.cfg)
  }
  fn reset_stopped(&mut self){
@@ -383,6 +393,7 @@ impl eframe::App for Launcher{
   if ctx.input(|i|i.viewport().close_requested())&&!self.exit_requested&&self.close_to_tray&&self.tray.is_some(){self.images.pause(true);ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));return;}
   if self.child.reap(){self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.status=self.failure_text();}
   self.probe(ctx);
+  if self.page==Page::Paths&&(self.asset_doc.is_none()||Instant::now()>=self.next_assets){self.next_assets=Instant::now()+Duration::from_secs(2);let path=crate::official_preset::active_path(&self.root,&self.cfg);self.asset_doc=crate::official_preset::document(&path).ok();}
   ctx.request_repaint_after(Duration::from_millis(350));
   let acrylic=(self.appearance.acrylic,self.light,self.custom_title);
   if self.acrylic_attempt!=Some(acrylic){self.acrylic_attempt=Some(acrylic);match crate::native_appearance::acrylic(frame,acrylic.0,acrylic.1,acrylic.2){Ok(())=>self.acrylic_active=acrylic.0,Err(e)=>{self.acrylic_active=false;if acrylic.0{self.status=e;}}}}
@@ -444,11 +455,11 @@ impl eframe::App for Launcher{
        let target=self.root.join("Events.jsonc");
        if ui.add_enabled(!running,egui::Button::new("匯入 Events.jsonc")).clicked(){
         if let Some(source)=rfd::FileDialog::new().add_filter("JSONC",&["jsonc","json"]).pick_file(){
-         self.status=match crate::event_store::import_document(&source,&target){Ok(n)=>{self.cfg["launcher"]["rules_mode"]=json!("custom");self.asset_doc=None;format!("已匯入 {n} 個事件；已選擇自訂規則，原規則已備份")},Err(e)=>format!("匯入失敗：{e}")};
+         self.status=match crate::event_store::import_document(&source,&target){Ok(n)=>{self.cfg["launcher"]["rules_mode"]=json!("custom");self.asset_doc=None;match self.save_ui(){Ok(())=>format!("已匯入 {n} 個事件；已選擇自訂規則，原規則已備份"),Err(e)=>format!("規則已匯入，但設定保存失敗：{e}")}},Err(e)=>format!("匯入失敗：{e}")};
         }
        }
        if ui.button("開啟規則目錄").clicked(){let _=Command::new("explorer.exe").arg(&self.root).spawn();}
-       if ui.add_enabled(!running,egui::Button::new("建立所有事件音效資料夾")).clicked(){self.status=match crate::official_preset::ensure(&active).and_then(|_|crate::catalog::Catalog::load(&active)).and_then(|c|c.create_folders(&PathBuf::from(string(&self.cfg["paths"]["event_root"])))){Ok(ids)=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e};}
+       if ui.add_enabled(!running,egui::Button::new("建立所有事件音效資料夾")).clicked(){self.status=match crate::official_preset::create_folders(&active,&PathBuf::from(string(&self.cfg["paths"]["event_root"]))){Ok(ids)=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e};}
       });
       section(ui,p,"背景音樂資料夾","可獨立指定七種 BGM 路徑，留空使用音效總目錄下的預設資料夾。",|ui|{
        let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));ui.add_enabled_ui(!running,|ui|{
@@ -456,13 +467,31 @@ impl eframe::App for Launcher{
         for (key,name) in BGM_CATEGORIES{choose_bgm(ui,name,&mut self.cfg["paths"]["bgm_categories"][key],&root,&format!("./assets/bgm/{key}"));}
        });if running{muted(ui,p,"停止引擎後修改，重新啟動套用。");}
       });
-      section(ui,p,"個別事件素材","從 Windows 選擇資料夾或多首 MP3；只修改選定事件。",|ui|{
-       if ui.add_enabled(self.ready,egui::Button::new("讀取事件清單")).clicked(){match self.api("/api/preview/event-document",None){Ok(v)=>self.asset_doc=Some(v),Err(e)=>self.status=e}}
-       let ids:Vec<String>=self.asset_doc.as_ref().and_then(|v|v["parsed"]["events"].as_object()).map(|o|o.keys().cloned().collect()).unwrap_or_default();
-       if !ids.is_empty(){if !ids.contains(&self.asset_id){self.asset_id=ids[0].clone();}
-        egui::ComboBox::from_id_salt("asset_event").selected_text(&self.asset_id).show_ui(ui,|ui|{for id in ids{ui.selectable_value(&mut self.asset_id,id.clone(),id);}});
-        ui.horizontal_wrapped(|ui|{if action(ui,p,"選擇事件資料夾",self.ready,ActionStyle::Secondary).clicked(){self.status=match self.pick_assets(true){Ok(())=>"素材操作完成".into(),Err(e)=>e};}if action(ui,p,"選擇 MP3",self.ready,ActionStyle::Secondary).clicked(){self.status=match self.pick_assets(false){Ok(())=>"素材操作完成".into(),Err(e)=>e};}});
+      section(ui,p,"個別事件素材","自動讀取目前規則，依 MAIN／EXCEPTION 分類。可在停止引擎時設定素材。",|ui|{
+       ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件名稱／ID").desired_width(250.));if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();}});
+       let rows:Vec<(String,Value)>=self.asset_doc.as_ref().and_then(|d|d["parsed"]["events"].as_object()).map(|o|o.iter().map(|(k,v)|(k.clone(),v.clone())).collect()).unwrap_or_default();
+       let filter=self.asset_filter.trim().to_lowercase();let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));let editable=self.ready||!running;
+       muted(ui,p,format!("共 {} 個事件",rows.len()));
+       for channel in ["main","exception"]{
+        ui.label(egui::RichText::new(channel.to_uppercase()).strong());
+        for (id,d) in rows.iter().filter(|(id,d)|d["channel"]==channel&&(filter.is_empty()||id.to_lowercase().contains(&filter)||string(&d["display_name"]).to_lowercase().contains(&filter))){
+         ui.push_id(id,|ui|{
+          p.surface(p.field,8).show(ui,|ui|{
+           ui.horizontal_wrapped(|ui|{ui.label(egui::RichText::new(string(&d["display_name"])).strong());muted(ui,p,format!("{id} · Level {}{}",d["priority"],if d["enabled"]==false{" · 停用"}else{""}));});
+           let folder=d["audio"]["folder_path"].as_str().map(|s|root.join(s));
+           if let Some(dir)=&folder{muted(ui,p,dir.display().to_string());}
+           let count=d["audio"]["file_paths"].as_array().map_or(0,Vec::len);
+           if count>0{muted(ui,p,format!("另外指定 {count} 首 MP3"));}
+           ui.horizontal_wrapped(|ui|{
+            if ui.add_enabled(folder.as_ref().is_some_and(|p|p.is_dir()),egui::Button::new("開啟資料夾")).clicked(){if let Some(dir)=&folder{let _=Command::new("explorer.exe").arg(dir).spawn();}}
+            if ui.add_enabled(editable,egui::Button::new("變更資料夾")).clicked(){self.asset_id=id.clone();self.status=match self.pick_assets(true){Ok(())=>"素材操作完成".into(),Err(e)=>e};}
+            if ui.add_enabled(editable,egui::Button::new("選擇 MP3")).clicked(){self.asset_id=id.clone();self.status=match self.pick_assets(false){Ok(())=>"素材操作完成".into(),Err(e)=>e};}
+           });
+          });
+         });
+        }
        }
+       if rows.is_empty(){muted(ui,p,"目前無事件或規則無效；請套用官方範本或匯入自訂規則。");}
       });
       section(ui,p,"遊戲音樂音量","選用：唯讀 game.cfg，跟隨遊戲音樂音量。",|ui|{muted(ui,p,string(&self.cfg["paths"]["lol_game_cfg"]));if ui.add_enabled(!running,egui::Button::new("選擇 game.cfg")).clicked(){if let Some(p)=rfd::FileDialog::new().pick_file(){self.cfg["paths"]["lol_game_cfg"]=json!(p);}}});
      },
