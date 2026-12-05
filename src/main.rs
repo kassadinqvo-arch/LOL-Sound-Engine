@@ -258,7 +258,7 @@ async fn run_inputs(app: Arc<App>) {
         let mut triggers=Vec::new();let mut shared_session=None;
         let ending=status.as_ref().is_some_and(|s|s.lol.game_end_event_seen);
         if source.is_some(){if let Some(s)=&status{last_ok=Instant::now();shared_session=identity.observe(s,data.as_ref());}else if last_ok.elapsed()>Duration::from_secs(30){identity.expire();}
-        if let (Some(id),Some(d),Some(name))=(&shared_session,&data,source_name){for event in cursor.events(name,id,d){triggers.push((id.clone(),event));}if !ending{let c={app.event_store.lock().await.as_mut().map(|s|s.refresh())};if let Some(c)=c{for event in decisions.observe(&c,d,id){triggers.push((id.clone(),event));}}}}}
+        if let (Some(id),Some(d),Some(name))=(&shared_session,&data,source_name){for event in cursor.events(name,id,d){triggers.push((id.clone(),event));}if !ending{let c={app.event_store.lock().await.as_mut().and_then(|s|{let c=s.refresh();s.error.is_none().then_some(c)})};if let Some(c)=c{for event in decisions.observe(&c,d,id){triggers.push((id.clone(),event));}}}}}
         
         let mut rt=app.runtime.lock().await;
         let old=serde_json::to_string(&rt.snap).ok();
