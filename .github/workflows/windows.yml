@@ -36,6 +36,23 @@ jobs:
           Copy-Item Cargo.lock security-evidence/Cargo.lock
           rustc --version --verbose | Out-File security-evidence/rust-version.txt -Encoding utf8
           cargo --version | Out-File security-evidence/cargo-version.txt -Encoding utf8
+      - name: Require archive scanning on hosted Windows runner
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $report = 'security-evidence/defender-archive-policy.txt'
+          if ($env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Archive policy setup is restricted to disposable GitHub-hosted runners' }
+          $status = Get-MpComputerStatus
+          if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled) { throw 'Defender unavailable; refusing publication' }
+          $before = (Get-MpPreference).DisableArchiveScanning
+          "DisableArchiveScanning before: $before" | Set-Content -LiteralPath $report
+          if ($before -eq $true) {
+            Set-MpPreference -DisableArchiveScanning $false -ErrorAction Stop
+          }
+          $after = (Get-MpPreference).DisableArchiveScanning
+          "DisableArchiveScanning after: $after" | Add-Content -LiteralPath $report
+          if ($null -eq $after -or $after -ne $false) { throw 'Archive scanning is still unavailable; check runner policy' }
+          'Archive scanning enabled and verified.' | Tee-Object -FilePath $report -Append
       - name: Install pinned Rust security tools
         run: |
           cargo install --locked --version 0.23.0 cargo-audit

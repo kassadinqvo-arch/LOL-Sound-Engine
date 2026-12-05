@@ -8,7 +8,9 @@ $status=Get-MpComputerStatus
 $status | Select-Object AMServiceEnabled,AntivirusEnabled,AntivirusSignatureVersion,AntivirusSignatureLastUpdated,RealTimeProtectionEnabled | Format-List | Out-String | Add-Content -LiteralPath $Report
 if (!$status.AMServiceEnabled -or !$status.AntivirusEnabled) { throw 'Defender unavailable; refusing publication' }
 $prefs=Get-MpPreference
-if ($prefs.DisableArchiveScanning -and $target.EndsWith('.zip',[StringComparison]::OrdinalIgnoreCase)) { throw 'Archive scanning unavailable; refusing publication' }
+$isArchive=$target.EndsWith('.zip',[StringComparison]::OrdinalIgnoreCase)
+"DisableArchiveScanning: $($prefs.DisableArchiveScanning)" | Add-Content -LiteralPath $Report
+if ($isArchive -and ($null -eq $prefs.DisableArchiveScanning -or $prefs.DisableArchiveScanning -ne $false)) { throw 'Archive scanning unavailable; refusing publication' }
 $platform=Join-Path $env:ProgramData 'Microsoft\Windows Defender\Platform'
 $scanner=Get-ChildItem -LiteralPath $platform -Directory -ErrorAction SilentlyContinue | Sort-Object Name -Descending | ForEach-Object { Join-Path $_.FullName 'MpCmdRun.exe' } | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
 if (!$scanner) { $scanner=Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
@@ -26,5 +28,10 @@ $detections=@(Get-MpThreatDetection | Where-Object { $_.InitialDetectionTime -ge
 if ($detections.Count -gt 0) {
     $detections | Select-Object ThreatID,InitialDetectionTime,Resources | Format-List | Out-String | Add-Content -LiteralPath $Report
     throw 'New Defender detection during validation; manual review required'
+}
+if ($isArchive) {
+    $after=(Get-MpPreference).DisableArchiveScanning
+    "DisableArchiveScanning after scan: $after" | Add-Content -LiteralPath $Report
+    if ($null -eq $after -or $after -ne $false) { throw 'Archive scanning policy changed or unavailable; refusing publication' }
 }
 "Scan completed, no new detection reported; SHA256 unchanged." | Add-Content -LiteralPath $Report

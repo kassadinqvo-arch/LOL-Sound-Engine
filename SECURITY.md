@@ -13,3 +13,6 @@ The outer Actions download wrapper is created by GitHub, not the package script,
 No Authenticode certificate is configured; do not install a self-signed certificate to suppress warnings. A clean scan cannot establish that Firefox/Google Safe Browsing will accept the file. Do not bypass a warning or add exclusions. Record the exact artifact/run, hash and browser warning; if the independently reviewed file is clean, ask the relevant vendor for false-positive review. Never upload personal settings or private audio as evidence.
 
 Report security concerns privately to the maintainer. Do not include access tokens, machine paths or private configuration in public issues.
+
+### Hosted Windows archive scanning
+Run 47490353584 passed RustSec, source checks, build, 35 Rust tests, browser/HTTP/Python tests, the executable scan, and archive integrity checks. Publication stopped before the ZIP scan because the runner reported DisableArchiveScanning enabled. The workflow now enables archive scanning using the documented Defender preference on disposable GitHub-hosted runners only and verifies the effective setting before building and before/after the ZIP scan. If policy prevents this, the build fails closed. No exclusions or security weakening are used. This does not modify end-user machines. The new run must succeed before a preview can be published.
