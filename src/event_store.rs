@@ -38,6 +38,7 @@ impl Store{
   }
   if self.blocked_v3{Arc::new(Catalog::default())}else{self.good.clone()}
  }
+ pub fn set_pool_folder(&mut self,expected:&str,pool:&str,folder:Option<&Path>)->Result<(),String>{if self.manual_root.is_none(){return Err("不是 V3 手動模式".into());}save_v3_pool_folder(&self.path,expected,pool,folder)?;self.last_seen=None;self.refresh();Ok(())}
  pub fn document(&mut self)->serde_json::Value{
   self.refresh();serde_json::json!({"text":self.last_seen,"last_good":self.good_text,"error":self.error,"parsed":crate::catalog::parse_jsonc(&self.good_text).ok()})
  }
