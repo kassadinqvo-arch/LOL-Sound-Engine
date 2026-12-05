@@ -1,7 +1,7 @@
 name: Windows preview build
 on:
   push:
-    branches: ["dev/rust-engine"]
+    branches: ["dev/rust-engine", "dev/uncompiled-audio-ui"]
   workflow_dispatch:
 permissions:
   contents: read
