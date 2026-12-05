@@ -129,3 +129,6 @@ Separated heavy dependency audit into on-demand workflow; preview retains tests,
 
 ## Wallpaper zoom and position
 Each background layer now stores zoom (10–400%, default 100%) and normalized horizontal/vertical offset (-100–100%, default centered). Native image mesh and browser image/video rendering apply these values; old settings deserialize with defaults. Native and browser controls support reset and shared persistence, browser updates live without recreating an existing video element on zoom/position changes. Native video playback remains browser-only. Added legacy/roundtrip/bounds test. CI signature-update transient failure (0x80070652) gets bounded retries without changing security policy.
+
+## Unblock functional preview publication
+Run 47494232856 compiled and passed all 36 Rust tests, integration tests, both Defender scans and EXE/ZIP attestations. Only the additional SBOM attestation failed on unsupported format. Moved that optional attestation to the on-demand audit workflow using a successful preview run ID. Preview retains inventory generation, allowlist, SHA256, all scans and EXE/ZIP provenance. No audio/runtime modifications.

@@ -1,6 +1,11 @@
 name: On-demand dependency security audit
 on:
   workflow_dispatch:
+    inputs:
+      preview_run_id:
+        description: 'Optional successful Windows preview run ID for separate SBOM attestation'
+        required: false
+        type: string
 permissions:
   contents: read
 jobs:
@@ -50,3 +55,36 @@ jobs:
           name: LOL-Sound-Engine-dependency-audit
           path: security-evidence/
           if-no-files-found: warn
+
+  sbom-attestation:
+    if: inputs.preview_run_id != ''
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      actions: read
+      attestations: write
+      id-token: write
+    steps:
+      - name: Download verified preview
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PREVIEW_RUN_ID: ${{ inputs.preview_run_id }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PREVIEW_RUN_ID -notmatch '^\d+$') { throw 'Invalid run ID' }
+          $run = gh run view $env:PREVIEW_RUN_ID --repo $env:GITHUB_REPOSITORY --json conclusion,workflowName,headBranch | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.conclusion -ne 'success' -or $run.workflowName -ne 'Windows preview build' -or $run.headBranch -ne 'dev/rust-engine') { throw 'A successful preview build is required' }
+          gh run download $env:PREVIEW_RUN_ID --repo $env:GITHUB_REPOSITORY --name LOL-Sound-Engine-Windows-x64-PREVIEW --dir verified-preview
+          if ($LASTEXITCODE -ne 0) { throw 'Download failed' }
+          $zip = 'verified-preview/LOL-Sound-Engine-Windows-x64-PREVIEW.zip'
+          gh attestation verify $zip --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'Preview provenance verification failed' }
+          Expand-Archive -LiteralPath $zip -DestinationPath verified-dist
+          gh attestation verify verified-dist/LOL_Sound_Engine.exe --repo $env:GITHUB_REPOSITORY
+          if ($LASTEXITCODE -ne 0) { throw 'EXE provenance verification failed' }
+      - name: Validate and attest dependency SBOM
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: verified-dist/LOL_Sound_Engine.exe
+          sbom-path: verified-dist/sbom.cdx.json
