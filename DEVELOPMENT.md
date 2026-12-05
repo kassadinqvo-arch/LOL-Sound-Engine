@@ -132,3 +132,6 @@ Each background layer now stores zoom (10–400%, default 100%) and normalized h
 
 ## Unblock functional preview publication
 Run 47494232856 compiled and passed all 36 Rust tests, integration tests, both Defender scans and EXE/ZIP attestations. Only the additional SBOM attestation failed on unsupported format. Moved that optional attestation to the on-demand audit workflow using a successful preview run ID. Preview retains inventory generation, allowlist, SHA256, all scans and EXE/ZIP provenance. No audio/runtime modifications.
+
+## Tray lifecycle and unlimited media import
+Tray Stop runs directly against an owned child handle on a separate worker instead of relying on hidden-window repaint. Exit stops worker then wakes the actual HWND and posts the close request to the UI; only the child owned by this launcher may be terminated. Show/Web wake HWND explicitly. Native media import is streamed on a background thread and browser media upload writes chunks to a temporary file; no preset file-size, layer-count or one-video limits, no changes to user audio assets. Partial files are never served. Actual disk space/codec/device resources still apply. Windows CI and hardware tests pending.
