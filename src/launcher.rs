@@ -119,9 +119,11 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let light=cfg["launcher"]["theme"].as_str()==Some("light");
  let preset=Preset::read(&cfg["launcher"]["style"]);
  let custom_title=cfg["launcher"]["custom_title"].as_bool().unwrap_or(true);
+ let port_state=crate::background::sibling_path(&root.join("Data").join("shuffle.json"),".port.json");if let Ok(raw)=std::fs::read_to_string(port_state){if let Ok(port)=serde_json::from_str::<u16>(&raw){cfg["server"]["port"]=json!(port);}}
+ let port_edit=cfg["server"]["port"].as_u64().unwrap_or(18787) as u16;
  let (probe_tx,probe_rx)=mpsc::channel();
  let event_root=PathBuf::from(string(&cfg["paths"]["event_root"]));if !event_root.as_os_str().is_empty()&&event_root.is_relative(){cfg["paths"]["event_root"]=json!(root.join(event_root));}
- let mut app=Launcher{root,path,cfg,light,preset,custom_title,master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
+ let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,asset_doc:None,asset_id:String::new(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:None,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
  eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_decorations(!custom_title).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
 }
 fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>)->Result<TrayIcon,Box<dyn std::error::Error>>{
@@ -136,7 +138,7 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>)->Result<TrayIcon,Box
  Ok(tray)
 }
 struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>}
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,asset_doc:Option<Value>,asset_id:String,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:Option<Child>,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 fn string(v:&Value)->String{v.as_str().unwrap_or("").to_owned()}
 impl Launcher{
  fn port(&self)->u16{self.cfg["server"]["port"].as_u64().and_then(|n|u16::try_from(n).ok()).unwrap_or(18787)}
@@ -148,6 +150,25 @@ impl Launcher{
   let response=match body{Some(v)=>self.client.post(url).header("Origin",self.origin()).json(v).send(),None=>self.client.get(url).send()}.map_err(|e|e.to_string())?;
   let ok=response.status().is_success();let v=response.json::<Value>().map_err(|e|e.to_string())?;
   if ok{Ok(v)}else{Err(v["error"].as_str().unwrap_or("操作失敗").into())}
+ }
+ fn pick_assets(&mut self,folder:bool)->Result<(),String>{
+  let doc=self.api("/api/preview/event-document",None)?;if doc["error"].is_string(){return Err("請先修復 Events.jsonc".into());}
+  let root=PathBuf::from(string(&self.cfg["paths"]["event_root"])).canonicalize().map_err(|e|e.to_string())?;
+  let mut audio=doc["parsed"]["events"][&self.asset_id]["audio"].clone();if !audio.is_object(){return Err("請先選擇事件".into());}
+  let relative=|p:PathBuf|->Result<String,String>{let p=p.canonicalize().map_err(|e|e.to_string())?;let rel=p.strip_prefix(&root).map_err(|_|"素材必須在音效總目錄內")?;Ok(if rel.as_os_str().is_empty(){".".into()}else{rel.to_string_lossy().replace('\\',"/")})};
+  if folder{let Some(p)=rfd::FileDialog::new().set_directory(&root).pick_folder()else{return Ok(())};audio["folder_path"]=json!(relative(p)?);audio["mode"]=json!(if audio["file_paths"].as_array().is_some_and(|v|!v.is_empty()){"mixed"}else{"folder"});}
+  else{let Some(paths)=rfd::FileDialog::new().set_directory(&root).add_filter("MP3",&["mp3"]).pick_files()else{return Ok(())};let paths=paths.into_iter().map(relative).collect::<Result<Vec<_>,_>>()?;audio["file_paths"]=json!(paths);audio["mode"]=json!(if audio["folder_path"].is_string(){"mixed"}else{"files"});}
+  // Only the audio object's comments may be reformatted; native user explicitly confirms.
+  if !rfd::MessageDialog::new().set_title("保存素材").set_description("保存所選素材？此事件 audio 區塊會重新格式化，其他設定與註解保留。").set_buttons(rfd::MessageButtons::YesNo).show().eq(&rfd::MessageDialogResult::Yes){return Ok(());}
+  self.api("/api/assets",Some(&json!({"expected":doc["text"],"id":self.asset_id,"audio":audio})))?;
+  self.asset_doc=Some(self.api("/api/preview/event-document",None)?);Ok(())
+ }
+ fn apply_port(&mut self)->Result<(),String>{
+  let port=self.port_edit;if port==self.port(){return Ok(());}
+  if port<1024||[8787,2999].contains(&port)||self.cfg["server"]["api_manager_port"].as_u64()==Some(port as u64){return Err("Port 保留或與 API 衝突".into());}
+  if self.child.is_some(){self.api("/api/port",Some(&json!({"port":port})))?;self.ready=false;self.next_probe=Instant::now();}
+  else{let probe=std::net::TcpListener::bind(("127.0.0.1",port)).map_err(|e|e.to_string())?;drop(probe);crate::background::save_state(&port,&crate::background::sibling_path(&self.root.join("Data").join("shuffle.json"),".port.json")).map_err(|e|e.to_string())?;}
+  self.cfg["server"]["port"]=json!(port);self.save_ui()?;Ok(())
  }
  fn sync_live(&mut self){
   if self.child.is_none(){return;}
@@ -353,6 +374,14 @@ impl eframe::App for Launcher{
        if running{muted(ui,p,"修改總目錄前請停止引擎。");}
        if ui.button("開啟音效總目錄").clicked(){let path=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if path.is_dir(){let _=Command::new("explorer.exe").arg(path).spawn();}}
       });
+      section(ui,p,"個別事件素材","從 Windows 選擇資料夾或多首 MP3；只修改選定事件。",|ui|{
+       if ui.add_enabled(self.ready,egui::Button::new("讀取事件清單")).clicked(){match self.api("/api/preview/event-document",None){Ok(v)=>self.asset_doc=Some(v),Err(e)=>self.status=e}}
+       let ids:Vec<String>=self.asset_doc.as_ref().and_then(|v|v["parsed"]["events"].as_object()).map(|o|o.keys().cloned().collect()).unwrap_or_default();
+       if !ids.is_empty(){if !ids.contains(&self.asset_id){self.asset_id=ids[0].clone();}
+        egui::ComboBox::from_id_salt("asset_event").selected_text(&self.asset_id).show_ui(ui,|ui|{for id in ids{ui.selectable_value(&mut self.asset_id,id.clone(),id);}});
+        ui.horizontal_wrapped(|ui|{if action(ui,p,"選擇事件資料夾",self.ready,ActionStyle::Secondary).clicked(){self.status=match self.pick_assets(true){Ok(())=>"素材操作完成".into(),Err(e)=>e};}if action(ui,p,"選擇 MP3",self.ready,ActionStyle::Secondary).clicked(){self.status=match self.pick_assets(false){Ok(())=>"素材操作完成".into(),Err(e)=>e};}});
+       }
+      });
       section(ui,p,"遊戲音樂音量","選用：唯讀 game.cfg，跟隨遊戲音樂音量。",|ui|{muted(ui,p,string(&self.cfg["paths"]["lol_game_cfg"]));if ui.add_enabled(!running,egui::Button::new("選擇 game.cfg")).clicked(){if let Some(p)=rfd::FileDialog::new().pick_file(){self.cfg["paths"]["lol_game_cfg"]=json!(p);}}});
      },
      Page::Source=>{
@@ -393,7 +422,8 @@ impl eframe::App for Launcher{
      Page::Advanced=>{
       heading(ui,p,"進階設定","管理本機服務、視窗行為及設定保存。");
       section(ui,p,"本機服務","預覽版保留 18787，避免干擾原本的 8787。",|ui|{
-       ui.add_enabled_ui(!running,|ui|{let mut port=self.port();ui.horizontal(|ui|{ui.label("本機 Port");ui.add(egui::DragValue::new(&mut port).range(1024..=65535));});self.cfg["server"]["port"]=json!(port);});if running{muted(ui,p,"修改 Port 前請停止引擎。");}
+       ui.horizontal(|ui|{ui.label("本機 Port");ui.add(egui::DragValue::new(&mut self.port_edit).range(1024..=65535));if action(ui,p,"套用 Port",self.port_edit!=self.port(),ActionStyle::Primary).clicked(){self.status=match self.apply_port(){Ok(())=>"Port 已切換；OBS 請更新網址".into(),Err(e)=>e};}});
+       muted(ui,p,"先綁定新 Port；若失敗保留舊服務。OBS 瀏覽器來源需更新網址。");
       });
       section(ui,p,"視窗行為","引擎可在系統匣背景運行。",|ui|{if self.tray.is_some(){toggle(ui,p,&mut self.close_to_tray,"關閉視窗時縮至系統匣");if ui.button("縮至系統匣").clicked(){ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));}}else{muted(ui,p,"系統匣不可用，關閉視窗會停止引擎。");}if primary(ui,p,"保存介面與設定",true).clicked(){if running{self.sync_live();}self.status=match self.save_ui(){Ok(())=>"已保存".into(),Err(e)=>e};}if action(ui,p,"完全退出",true,ActionStyle::Danger).clicked(){self.exit_requested=true;self.stop();ctx.send_viewport_cmd(egui::ViewportCommand::Close);}});
      }

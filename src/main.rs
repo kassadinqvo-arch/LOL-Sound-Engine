@@ -11,11 +11,12 @@ mod volumes;
 mod resources;
 mod delayed;
 mod bgm_policy;
+mod jsonc_edit;
 use volumes::{Volumes,Edit as VolumeEdit};
 #[cfg(windows)] mod native_audio;
 #[cfg(windows)] mod launcher;
 #[cfg(windows)] mod brand_icon;
-use std::sync::atomic::{AtomicBool,Ordering};
+use std::sync::atomic::{AtomicBool,AtomicU16,Ordering};
 use event_store::{Store,SaveError};
 use catalog::Catalog;
 use std::collections::HashMap;
@@ -159,6 +160,7 @@ struct PoolState{bags:HashMap<String,ShuffleBag>,cursors:HashMap<String,usize>}
 impl PoolState{fn load(p:&Path)->Self{[p.to_path_buf(),background::sibling_path(p,".bak")].iter().find_map(|p|std::fs::read_to_string(p).ok().and_then(|s|serde_json::from_str(&s).ok())).unwrap_or_default()}}
 struct App {
     config: Config,
+    live_port:AtomicU16,port_path:PathBuf,port_lock:Mutex<()>,listener_tx:tokio::sync::mpsc::UnboundedSender<tokio::net::TcpListener>,
     pool_state_path:PathBuf,
     volume_path:PathBuf,
     bgm_policy_path:PathBuf,
@@ -174,6 +176,7 @@ struct App {
     rules:Mutex<rules::Rules>,rule_dispatch:Mutex<()>,
 }
 impl App {
+    fn port(&self)->u16{self.live_port.load(Ordering::Acquire)}
     fn sync_events(&self,rt:&mut Runtime){
         let was_busy=!rt.snap.event_decks.is_empty();
         let busy=rt.mixer.busy();
@@ -220,7 +223,7 @@ async fn run_inputs(app: Arc<App>) {
         let cfg=tokio::fs::read_to_string(&app.config.paths.lol_game_cfg).await.ok();
         let source=app.source_config.lock().await.clone();
         if let Some(c)=&source{if reader.is_none()||reader_cert!=c.riot_certificate{reader=game_source::Reader::new(c).ok();reader_cert=c.riot_certificate.clone();}}
-        let input=if let (Some(c),Some(r))=(&source,&mut reader){let port=c.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port);if port==app.config.server.port{None}else{r.poll(c,port).await}}else{None};
+        let input=if let (Some(c),Some(r))=(&source,&mut reader){let port=c.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port);if port==app.port(){None}else{r.poll(c,port).await}}else{None};
         let (status,data,source_name)=if source.is_some(){match input{Some(i)=>(Some(i.status),i.data,Some(i.source)),None=>(None,None,None)}}else{
             let s=match client.get(&url).send().await{Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),_=>None};let name=s.as_ref().map(|_|"legacy_custom");(s,None,name)
         };
@@ -303,7 +306,7 @@ async fn dispatch_rule(app:&Arc<App>,c:&Catalog,id:&str,session:&str)->bool{
  if !allowed{return false;}
  let level6=d.trigger.as_ref().is_some_and(|t|t.level6_grace&&t.event!="GameEnd");
  let cmd=if d.channel==Channel::Main{EventCommand::Auto{name:id.into(),level6}}else{EventCommand::Play{channel:d.channel,name:id.into()}};
- let mut headers=HeaderMap::new();headers.insert("origin",format!("http://127.0.0.1:{}",app.config.server.port).parse().unwrap());
+ let mut headers=HeaderMap::new();headers.insert("origin",format!("http://127.0.0.1:{}",app.port()).parse().unwrap());
  event_command(State(app.clone()),headers,Json(cmd)).await.status().is_success()
 }
 async fn run_delayed(app:Arc<App>){
@@ -328,7 +331,7 @@ async fn notify_vima(port:u16,name:String,fade:u64){
  if let Ok(client)=reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build(){let _=client.post(format!("http://127.0.0.1:{port}/api/level6-final-cross")).json(&json!({"replaced_by":name,"fade_ms":fade})).send().await;}
 }
 async fn local_host(State(app): State<Arc<App>>, req: Request, next: Next) -> Response {
-    let expected = format!("127.0.0.1:{}", app.config.server.port);
+    let expected = format!("127.0.0.1:{}", app.port());
     if req.headers().get("host").and_then(|v| v.to_str().ok()) != Some(expected.as_str()) {
         return StatusCode::FORBIDDEN.into_response();
     }
@@ -342,11 +345,11 @@ async fn source_status(State(app):State<Arc<App>>)->Json<Value>{
 #[serde(deny_unknown_fields)]
 struct SourceEdit{mode:game_source::SourceMode,fallback_official:bool}
 async fn source_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<SourceEdit>)->Response{
- let origin=format!("http://127.0.0.1:{}",app.config.server.port);
+ let origin=format!("http://127.0.0.1:{}",app.port());
  if headers.get("origin").and_then(|h|h.to_str().ok())!=Some(origin.as_str()){return StatusCode::FORBIDDEN.into_response();}
  let mut guard=app.source_config.lock().await;let mut next=guard.clone().unwrap_or_default();next.mode=edit.mode;next.fallback_official=edit.fallback_official;
  // File grants and TLS trust stay native/config-only; browser may change mode only.
- if next.mode==game_source::SourceMode::Custom&&next.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port)==app.config.server.port{return (StatusCode::BAD_REQUEST,Json(json!({"error":"API Manager port conflicts with engine"}))).into_response();}
+ if next.mode==game_source::SourceMode::Custom&&next.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port)==app.port(){return (StatusCode::BAD_REQUEST,Json(json!({"error":"API Manager port conflicts with engine"}))).into_response();}
  if let Err(e)=background::save_state(&next,&app.source_path){return (StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))).into_response();}
  *guard=Some(next);Json(json!({"ok":true})).into_response()
 }
@@ -358,7 +361,7 @@ async fn output_status(State(app):State<Arc<App>>)->Json<Value>{
  Json(json!({"obs":app.obs_on.load(Ordering::Acquire),"native":app.native_on.load(Ordering::Acquire),"native_ready":app.native_ready.load(Ordering::Acquire),"obs_connected":app.player.try_lock().is_err(),"native_supported":cfg!(windows),"device":device,"devices":devices,"native_status":status}))
 }
 async fn output_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(v):Json<OutputSettings>)->Response{
- let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+ let expected=format!("http://127.0.0.1:{}",app.port());
  if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
  if v.native&&!cfg!(windows){return StatusCode::BAD_REQUEST.into_response();}
  if v.device.as_ref().is_some_and(|n|n.trim().is_empty()||n.len()>512){return (StatusCode::BAD_REQUEST,Json(json!({"error":"invalid device name"}))).into_response();}
@@ -371,8 +374,33 @@ async fn output_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(v):Json<Ou
  if !v.obs&&!v.native{rt.delayed.keep_session(None);rt.pending_cross=None;rt.mixer.stop(Channel::Main);rt.mixer.stop(Channel::Exception);app.sync_events(&mut rt);}
  app.publish(&rt);Json(json!({"ok":true})).into_response()
 }
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct PortEdit{port:u16}
+async fn port_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<PortEdit>)->Response{
+ if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
+ let _lock=app.port_lock.lock().await;
+ let old=app.port();if old==edit.port{return Json(json!({"ok":true,"port":old})).into_response();}
+ let source=app.source_config.lock().await;let manager=source.as_ref().and_then(|s|s.manager_file.as_deref()).and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port);
+ if edit.port<1024||[8787,2999,manager,app.config.server.api_manager_port].contains(&edit.port){return (StatusCode::BAD_REQUEST,Json(json!({"error":"reserved or API port"}))).into_response();}
+ let listener=match tokio::net::TcpListener::bind(("127.0.0.1",edit.port)).await{Ok(l)=>l,Err(e)=>return (StatusCode::CONFLICT,Json(json!({"error":format!("Port unavailable: {e}"),"port":old}))).into_response()};
+ if let Err(e)=background::save_state(&edit.port,&app.port_path){return (StatusCode::INTERNAL_SERVER_ERROR,Json(json!({"error":e.to_string()}))).into_response();}
+ app.live_port.store(edit.port,Ordering::Release);
+ if app.listener_tx.send(listener).is_err(){app.live_port.store(old,Ordering::Release);let _=background::save_state(&old,&app.port_path);return StatusCode::SERVICE_UNAVAILABLE.into_response();}
+ let rt=app.runtime.lock().await;app.publish(&rt);
+ Json(json!({"ok":true,"port":edit.port,"old_port":old})).into_response()
+}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]struct AssetEdit{expected:String,id:String,audio:Value}
+async fn asset_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<AssetEdit>)->Response{
+ if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
+ let Some(root)=app.config.paths.event_root.as_ref().and_then(|p|p.canonicalize().ok())else{return StatusCode::BAD_REQUEST.into_response()};
+ // Native file grants are confined to the selected event root; do not accept external symlinks.
+ let paths=edit.audio["file_paths"].as_array().into_iter().flatten().chain(edit.audio.get("folder_path").filter(|v|!v.is_null()));
+ for v in paths{let Some(path)=v.as_str()else{return StatusCode::BAD_REQUEST.into_response()};if !root.join(path).canonicalize().ok().is_some_and(|p|p.starts_with(&root)){return (StatusCode::BAD_REQUEST,Json(json!({"error":"Selected path must exist inside audio root"}))).into_response();}}
+ let raw=match jsonc_edit::audio(&edit.expected,&edit.id,&edit.audio){Ok(s)=>s,Err(e)=>return (StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()};
+ let mut guard=app.event_store.lock().await;let Some(store)=guard.as_mut()else{return StatusCode::NOT_FOUND.into_response()};
+ match store.save(&edit.expected,&raw){Ok(())=>{let c=store.refresh();drop(guard);refresh_resources(&app,c,true).await;Json(json!({"ok":true})).into_response()},Err(SaveError::Conflict)=>(StatusCode::CONFLICT,Json(json!({"error":"File changed; reload"}))).into_response(),Err(SaveError::Invalid(e)|SaveError::Io(e))=>(StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()}
+}
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
-    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.config.server.port,"pid":std::process::id()}))
+    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"legacy_compatible":false,"port":app.port(),"pid":std::process::id()}))
 }
 async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
 async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html,include_str!("../web/Sound_Player.html")).await }
@@ -405,7 +433,7 @@ async fn run_resources(app:Arc<App>){
 }
 fn cached_files(app:&App,id:&str)->Vec<PathBuf>{app.resources.lock().map(|c|c.files(id)).unwrap_or_default()}
 async fn rescan_resources(State(app):State<Arc<App>>,headers:HeaderMap)->Response{
- let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+ let expected=format!("http://127.0.0.1:{}",app.port());
  if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
  let c={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
  if let Some(c)=c{refresh_resources(&app,c,true).await;}Json(json!({"ok":true})).into_response()
@@ -438,13 +466,13 @@ async fn change_volume(app:&App,edit:VolumeEdit)->Response{
  rt.volumes=updated;app.refresh_volume(&mut rt);Json(json!({"ok":true,"volumes":rt.volumes})).into_response()
 }
 async fn set_volumes(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<VolumeEdit>)->Response{
- let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+ let expected=format!("http://127.0.0.1:{}",app.port());
  if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
  change_volume(&app,edit).await
 }
 fn profile_path(app:&App)->PathBuf{app.config.paths.handoff_profiles.clone().unwrap_or_else(||background::sibling_path(&app.config.paths.shuffle_state,".handoff.json"))}
 fn load_profiles(app:&App)->Result<Profiles,String>{let path=profile_path(app);if !path.exists()&&app.config.paths.handoff_profiles.is_none(){return Ok(Profiles::default());}Profiles::load(Some(&path))}
-fn editor_origin(app:&App,headers:&HeaderMap)->bool{headers.get("origin").and_then(|v|v.to_str().ok())==Some(format!("http://127.0.0.1:{}",app.config.server.port).as_str())}
+fn editor_origin(app:&App,headers:&HeaderMap)->bool{headers.get("origin").and_then(|v|v.to_str().ok())==Some(format!("http://127.0.0.1:{}",app.port()).as_str())}
 async fn bgm_get(State(app):State<Arc<App>>)->Json<Value>{
  let policy=app.runtime.lock().await.bgm_policy.clone();
  let categories=[Category::FullGame,Category::Ahead12,Category::Behind12,Category::Ahead22,Category::Behind22,Category::Ahead32,Category::Behind32];
@@ -496,7 +524,7 @@ async fn get_event_document(State(app):State<Arc<App>>)->Response{
 #[derive(Deserialize)]
 struct EditDocument{expected:String,text:String}
 async fn save_event_document(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<EditDocument>)->Response{
- let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+ let expected=format!("http://127.0.0.1:{}",app.port());
  if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
  let mut guard=app.event_store.lock().await;
  let Some(store)=guard.as_mut()else{return StatusCode::NOT_FOUND.into_response()};
@@ -508,7 +536,7 @@ async fn save_event_document(State(app):State<Arc<App>>,headers:HeaderMap,Json(e
  }
 }
 async fn create_event_folders(State(app):State<Arc<App>>,headers:HeaderMap)->Response{
- let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+ let expected=format!("http://127.0.0.1:{}",app.port());
  if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
  let mut guard=app.event_store.lock().await;
  let (Some(store),Some(root))=(guard.as_mut(),&app.config.paths.event_root)else{return (StatusCode::BAD_REQUEST,Json(json!({"ok":false,"error":"Configure events_file and event_root first"}))).into_response()};
@@ -522,7 +550,7 @@ async fn create_event_folders(State(app):State<Arc<App>>,headers:HeaderMap)->Res
 #[serde(tag="action",rename_all="snake_case",deny_unknown_fields)]
 enum EventCommand { Auto {name:String,#[serde(default)] level6:bool}, Release {playback_id:String,cut_delay_ms:u64,fade_ms:u64}, Play {channel:Channel,name:String}, File {channel:Channel,name:String,file:String}, Handoff {name:String,cut_delay_ms:u64,fade_ms:u64,envelope:Option<Envelope>}, Stop {channel:Channel} }
 async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Json<EventCommand>)->Response{
-    let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+    let expected=format!("http://127.0.0.1:{}",app.port());
     if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
     let mut auto_mode=None;let mut requested_file=None;
     let (channel,name,handoff)=match cmd {
@@ -597,7 +625,7 @@ async fn event_audio(State(app):State<Arc<App>>,RoutePath(id):RoutePath<String>,
     match ServeFile::new(file).oneshot(req).await{Ok(r)=>r.map(Body::new).into_response(),Err(_)=>StatusCode::INTERNAL_SERVER_ERROR.into_response()}
 }
 async fn ws(State(app):State<Arc<App>>,headers:HeaderMap,upgrade:WebSocketUpgrade)->Response{
-    let expected=format!("http://127.0.0.1:{}",app.config.server.port);
+    let expected=format!("http://127.0.0.1:{}",app.port());
     if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()) {return StatusCode::FORBIDDEN.into_response();}
     upgrade.on_upgrade(move|socket|player_socket(app,socket)).into_response()
 }
@@ -607,6 +635,7 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
     let Ok(_guard)=app.player.try_lock() else {let _=socket.send(Message::Close(None)).await;return};
     let mut shutdown=app.shutdown.subscribe();
     let mut rx=app.updates.subscribe();
+    let connected_port=app.port();
     let first=rx.borrow_and_update().clone();
     if socket.send(Message::Text(serde_json::to_string(&first).unwrap().into())).await.is_err(){return;}
     loop{
@@ -614,7 +643,7 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
             _=shutdown.changed()=>{if *shutdown.borrow(){let _=socket.send(Message::Close(None)).await;break;}},
             update=rx.changed()=>{
                 if update.is_err(){break;}
-                if !app.obs_on.load(Ordering::Acquire){let _=socket.send(Message::Close(None)).await;break;}
+                if connected_port!=app.port()||!app.obs_on.load(Ordering::Acquire){let _=socket.send(Message::Close(None)).await;break;}
                 let snap=rx.borrow_and_update().clone();
                 if socket.send(Message::Text(serde_json::to_string(&snap).unwrap().into())).await.is_err(){break;}
             }
@@ -682,7 +711,7 @@ async fn legacy_status(State(app):State<Arc<App>>,OriginalUri(uri):OriginalUri)-
  Json(match uri.path(){"/api/exception-status"=>status(Channel::Exception),"/api/all-status"=>json!({"main":status(Channel::Main),"exception":status(Channel::Exception)}),_=>status(Channel::Main)})
 }
 async fn legacy_post(State(app):State<Arc<App>>,mut headers:HeaderMap,OriginalUri(uri):OriginalUri,Json(v):Json<Value>)->Response{
- let origin=format!("http://127.0.0.1:{}",app.config.server.port);
+ let origin=format!("http://127.0.0.1:{}",app.port());
  // Native loopback clients do not send Origin. Browser requests must match it.
  if headers.get("origin").is_some_and(|h|h.to_str().ok()!=Some(origin.as_str())){return StatusCode::FORBIDDEN.into_response();}
  headers.insert("origin",origin.parse().unwrap());
@@ -721,7 +750,10 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let cfg=args.windows(2).find(|w|w[0]=="--config").map(|w|PathBuf::from(&w[1])).ok_or("use --config <path>")?;
     let config=Config::load(&std::fs::canonicalize(cfg)?)?;
     let store=config.paths.events_file.as_ref().map(|p|Store::open(p.clone())).transpose().map_err(|e|format!("Events JSONC: {e}"))?;
-    let port=config.server.port;
+    let port_path=background::sibling_path(&config.paths.shuffle_state,".port.json");
+    let preferred=std::fs::read_to_string(&port_path).ok().and_then(|s|serde_json::from_str::<u16>(&s).ok()).filter(|p|*p>=1024&&![8787,2999,config.server.api_manager_port].contains(p)).unwrap_or(config.server.port);
+    let (listener,port)=match tokio::net::TcpListener::bind(("127.0.0.1",preferred)).await{Ok(l)=>(l,preferred),Err(_) if preferred!=config.server.port=>(tokio::net::TcpListener::bind(("127.0.0.1",config.server.port)).await?,config.server.port),Err(e)=>return Err(e.into())};
+    let (listener_tx,mut listener_rx)=tokio::sync::mpsc::unbounded_channel();
     let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,category:Category::FullGame,desired_category:Category::FullGame,game_time:None,kill_difference:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),source:None};
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
@@ -735,15 +767,22 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or_else(||config.output.clone());
     let source_path=background::sibling_path(&config.paths.shuffle_state,".source.json");
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
-    let app=Arc::new(App{config,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
-    let listener=tokio::net::TcpListener::bind(("127.0.0.1",port)).await?;
+    let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
     #[cfg(windows)] native_audio::spawn(app.clone());
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));
     tokio::spawn(run_resources(app.clone()));
     tokio::spawn(run_delayed(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/bgm-policy",get(bgm_get).post(bgm_set)).route("/api/profiles",get(profiles_get).post(profiles_set)).route("/api/profiles/preview",axum::routing::post(profiles_preview)).route("/api/rules/preview",axum::routing::post(rule_preview)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app);
-    axum::serve(listener,router).with_graceful_shutdown(async move{while !*shutdown_rx.borrow(){if shutdown_rx.changed().await.is_err(){break;}}}).await?;
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/port",axum::routing::post(port_set)).route("/api/assets",axum::routing::post(asset_set)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/bgm-policy",get(bgm_get).post(bgm_set)).route("/api/profiles",get(profiles_get).post(profiles_set)).route("/api/profiles/preview",axum::routing::post(profiles_preview)).route("/api/rules/preview",axum::routing::post(rule_preview)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app.clone());
+    let mut listener=listener;
+    loop{
+      let current=router.clone();let mut serving=tokio::spawn(async move{axum::serve(listener,current).await});
+      tokio::select!{
+       result=&mut serving=>{result??;break;},
+       next=listener_rx.recv()=>{serving.abort();let _=serving.await;match next{Some(l)=>{listener=l;},None=>break;}},
+       _=shutdown_rx.changed()=>{serving.abort();let _=serving.await;break;}
+      }
+    }
     Ok(())
 }
 
