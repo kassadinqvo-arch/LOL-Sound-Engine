@@ -92,25 +92,57 @@ pub fn spawn(app:Arc<App>){
 pub fn spawn_preview(app:Arc<App>){
  let handle=tokio::runtime::Handle::current();
  std::thread::Builder::new().name("wasapi-preview".into()).spawn(move||{
-  let mut active:Option<(String,OutputStream,Sink,Option<String>)>=None;
+  // Keep the resolved output name, not just the configured selector: default
+  // output and unavailable-device fallback can change without a settings edit.
+  let mut active:Option<(String,OutputStream,Sink,String)>=None;
+  let mut selected:Option<String>=None;
+  let mut next_probe=Instant::now();
   while !*app.shutdown.borrow(){
    let item=handle.block_on(async{app.runtime.lock().await.preview_windows.clone()});
    let wanted=app.native_device.lock().ok().and_then(|d|d.clone());
    match item{
-    None=>{active=None;},
+    None=>{active=None;next_probe=Instant::now();},
     Some(item)=>{
-     let needs=active.as_ref().is_none_or(|(id,_,_,device)|id!=&item.view.id||device!=&wanted);
-     if needs{
-      let resume=active.as_ref().filter(|(id,_,_,_)|id==&item.view.id).map(|(_,_,sink,_)|sink.get_pos()).unwrap_or_default();
-      let open=||->Result<(OutputStream,Sink),String>{
-       let (device,_,_)=resolve_device(wanted.as_deref()).ok_or("找不到音訊裝置")?;
-       let (stream,output)=OutputStream::try_from_device(&device).map_err(|e|e.to_string())?;
+     let same_item=active.as_ref().is_some_and(|(id,_,_,_)|id==&item.view.id);
+     if !same_item{active=None;}
+     let now=Instant::now();
+     if !same_item||wanted!=selected||now>=next_probe{
+      selected=wanted.clone();next_probe=now+Duration::from_secs(2);
+      let resolved=resolve_device(wanted.as_deref());
+      let open=|device:&cpal::Device,resume:Duration|->Result<(OutputStream,Sink),String>{
+       let (stream,output)=OutputStream::try_from_device(device).map_err(|e|e.to_string())?;
        let source=Decoder::new(BufReader::new(File::open(&item.path).map_err(|e|e.to_string())?)).map_err(|e|e.to_string())?;
-       let sink=Sink::try_new(&output).map_err(|e|e.to_string())?;sink.set_volume(item.view.gain as f32);sink.append(source);if !resume.is_zero(){let _=sink.try_seek(resume);}Ok((stream,sink))
+       let sink=Sink::try_new(&output).map_err(|e|e.to_string())?;
+       sink.pause();sink.set_volume(item.view.gain as f32);sink.append(source);
+       if !resume.is_zero(){sink.try_seek(resume).map_err(|e|e.to_string())?;}
+       Ok((stream,sink))
       };
-      match open(){Ok((stream,sink))=>active=Some((item.view.id.clone(),stream,sink,wanted.clone())),Err(e)=>{eprintln!("Windows preview: {e}");active=None;handle.block_on(crate::finish_preview(&app,"windows",&item.view.id));}}
+      match resolved{
+       Some((device,name,_))=>{
+        if active.as_ref().is_none_or(|(_,_,_,applied)|applied!=&name){
+         let resume=active.as_ref().map(|(_,_,sink,_)|sink.get_pos()).unwrap_or_default();
+         match open(&device,resume){
+          Ok((stream,sink))=>{
+           // Only replace a working stream once the replacement is ready.
+           active=None;sink.play();
+           active=Some((item.view.id.clone(),stream,sink,name));
+          },
+          Err(e)=>{
+           eprintln!("Windows preview output: {e}");
+           if active.is_none(){handle.block_on(crate::finish_preview(&app,"windows",&item.view.id));}
+          }
+         }
+        }
+       },
+       None=>{
+        if active.is_none(){eprintln!("Windows preview: no audio output");handle.block_on(crate::finish_preview(&app,"windows",&item.view.id));}
+       }
+      }
      }
-     if let Some((id,_,sink,_))=&active{sink.set_volume(item.view.gain as f32);if sink.empty(){handle.block_on(crate::finish_preview(&app,"windows",id));active=None;}}
+     if let Some((id,_,sink,_))=&active{
+      sink.set_volume(item.view.gain as f32);
+      if sink.empty(){handle.block_on(crate::finish_preview(&app,"windows",id));active=None;}
+     }
     }
    }
    std::thread::sleep(Duration::from_millis(80));
