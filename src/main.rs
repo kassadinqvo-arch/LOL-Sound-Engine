@@ -187,6 +187,7 @@ struct App {
     player: Mutex<()>,
     shutdown: watch::Sender<bool>,
     event_store: Mutex<Option<Store>>,
+    manual_v3:bool,
     obs_on:AtomicBool,native_on:AtomicBool,native_ready:AtomicBool,output_path:PathBuf,output_lock:Mutex<()>,
     native_device:std::sync::Mutex<Option<String>>,native_status:std::sync::Mutex<String>,
     source_config:Mutex<Option<game_source::SourceConfig>>,source_path:PathBuf,
@@ -476,7 +477,7 @@ async fn transport_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):J
 }
 
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
-    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"port":app.port(),"pid":std::process::id()}))
+    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"manual_v3":app.manual_v3,"automatic_rules":!app.manual_v3,"port":app.port(),"pid":std::process::id()}))
 }
 async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
 async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html,include_str!("../web/Sound_Player.html")).await }
@@ -524,7 +525,7 @@ async fn event_catalog(State(app):State<Arc<App>>)->Json<Value>{
    let labels:Vec<_>=files.iter().filter_map(|p|volumes::file_key(root,p)).collect();events.push(json!({"id":id,"display_name":d.display_name,"enabled":d.enabled,"channel":d.channel,"folder":d.audio.folder_path,"count":count,"auto_scan":d.audio.auto_scan,"volume":d.audio.volume,"priority":d.priority,"files":labels}));
   }
  }
- names.sort();names.dedup();Json(json!({"names":names,"events":events,"error":error}))
+ names.sort();names.dedup();Json(json!({"names":names,"events":events,"error":error,"manual_v3":app.manual_v3}))
 }
 async fn get_volumes(State(app):State<Arc<App>>)->Json<Volumes>{Json(app.runtime.lock().await.volumes.clone())}
 async fn change_volume(app:&App,edit:VolumeEdit)->Response{
@@ -663,6 +664,7 @@ enum EventCommand { Auto {name:String,#[serde(default)] level6:bool}, Release {p
 async fn event_command(State(app):State<Arc<App>>,headers:HeaderMap,Json(cmd):Json<EventCommand>)->Response{
     let expected=format!("http://127.0.0.1:{}",app.port());
     if headers.get("origin").and_then(|v|v.to_str().ok())!=Some(expected.as_str()){return StatusCode::FORBIDDEN.into_response();}
+    if app.manual_v3&&matches!(&cmd,EventCommand::Auto{..}|EventCommand::Play{..}|EventCommand::Handoff{..}){return (StatusCode::CONFLICT,Json(json!({"error":"V3 手動模式僅允許指定檔案測試，尚未支援正式仲裁"}))).into_response();}
     let mut auto_mode=None;let mut requested_file=None;
     let (channel,name,handoff)=match cmd {
         EventCommand::Release{playback_id,cut_delay_ms,fade_ms}=>{if cut_delay_ms>60000||fade_ms>10000{return StatusCode::BAD_REQUEST.into_response();}let mut rt=app.runtime.lock().await;let ok=rt.mixer.schedule_release(&playback_id,cut_delay_ms,fade_ms);return Json(json!({"ok":ok})).into_response();},
@@ -839,7 +841,7 @@ async fn legacy_post(State(app):State<Arc<App>>,mut headers:HeaderMap,OriginalUr
  // Native loopback clients do not send Origin. Browser requests must match it.
  if headers.get("origin").is_some_and(|h|h.to_str().ok()!=Some(origin.as_str())){return StatusCode::FORBIDDEN.into_response();}
  headers.insert("origin",origin.parse().unwrap());
- if app.source_config.lock().await.is_some()&&matches!(uri.path(),"/api/play"|"/api/main-play"|"/api/exception-play"|"/api/main-handoff"){return (StatusCode::CONFLICT,Json(json!({"ok":false,"reason":"STANDALONE_RULE_SOURCE_ACTIVE"}))).into_response();}
+ if (app.manual_v3||app.source_config.lock().await.is_some())&&matches!(uri.path(),"/api/play"|"/api/main-play"|"/api/exception-play"|"/api/main-handoff"){return (StatusCode::CONFLICT,Json(json!({"ok":false,"reason":"STANDALONE_RULE_SOURCE_ACTIVE"}))).into_response();}
  let name=v["name"].as_str().unwrap_or("").trim().to_uppercase();
  let cmd=match uri.path(){
   "/api/master-volume"|"/api/sound-volume"=>{let Some(volume)=v["volume"].as_f64()else{return StatusCode::BAD_REQUEST.into_response()};let edit=if uri.path()=="/api/master-volume"{VolumeEdit::Master{volume}}else{VolumeEdit::Event{name,volume}};return change_volume(&app,edit).await;},
@@ -873,7 +875,9 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let args:Vec<_>=std::env::args_os().collect();
     let cfg=args.windows(2).find(|w|w[0]=="--config").map(|w|PathBuf::from(&w[1])).ok_or("use --config <path>")?;
     let config=Config::load(&std::fs::canonicalize(cfg)?)?;
-    let store=config.paths.events_file.as_ref().map(|p|Store::open(p.clone())).transpose().map_err(|e|format!("Events JSONC: {e}"))?;
+    let manual_v3=args.iter().any(|x|x=="--manual-v3");
+    let store=if manual_v3{let path=config.paths.events_file.clone().ok_or("missing Events.jsonc")?;let root=config.paths.event_root.clone().ok_or("missing event root")?;Some(Store::open_manual(path,root).map_err(|e|format!("Events JSONC: {e}"))?)}else{config.paths.events_file.as_ref().map(|p|Store::open(p.clone())).transpose().map_err(|e|format!("Events JSONC: {e}"))?};
+
     let port_path=background::sibling_path(&config.paths.shuffle_state,".port.json");
     let preferred=std::fs::read_to_string(&port_path).ok().and_then(|s|serde_json::from_str::<u16>(&s).ok()).filter(|p|*p>=1024&&![8787,2999,config.server.api_manager_port].contains(p)).unwrap_or(config.server.port);
     let (listener,port)=match tokio::net::TcpListener::bind(("127.0.0.1",preferred)).await{Ok(l)=>(l,preferred),Err(_) if preferred!=config.server.port=>(tokio::net::TcpListener::bind(("127.0.0.1",config.server.port)).await?,config.server.port),Err(e)=>return Err(e.into())};
@@ -891,9 +895,9 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or_else(||config.output.clone());
     let source_path=background::sibling_path(&config.paths.shuffle_state,".source.json");
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
-    let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,appearance_lock:Mutex::new(()),bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default(),last_sync:Instant::now()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
+    let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,appearance_lock:Mutex::new(()),bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default(),last_sync:Instant::now()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),manual_v3,obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
     #[cfg(windows)] native_audio::spawn(app.clone());
-    tokio::spawn(run_inputs(app.clone()));
+    if !manual_v3{tokio::spawn(run_inputs(app.clone()));}
     tokio::spawn(run_mixer(app.clone()));
     tokio::spawn(run_resources(app.clone()));
     tokio::spawn(run_delayed(app.clone()));

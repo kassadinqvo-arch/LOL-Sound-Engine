@@ -123,3 +123,18 @@ pub fn inspect_basic(doc:&Value,root:&Path)->Result<Value,String>{
  }
  Ok(json!({"events":rows,"runtime_supported":true}))
 }
+
+// Manual catalog projection: strictly no automatic triggers or decisions.
+// Keep all V3 rule definitions in the original file.
+pub fn manual_catalog(doc:&Value,root:&Path)->Result<crate::catalog::Catalog,String>{
+ let inspected=inspect(doc,root)?;let mut entries=serde_json::Map::new();
+ for row in inspected["events"].as_array().ok_or("缺少 V3 events")?{
+  let id=row["id"].as_str().ok_or("缺少 event ID")?;
+  let files:Vec<Value>=row["pools"].as_array().into_iter().flatten().flat_map(|p|p["files"].as_array().into_iter().flatten()).filter(|f|f["exists"]==true).filter_map(|f|f["path"].as_str().and_then(|p|Path::new(p).canonicalize().ok()).map(|p|json!(p))).collect();
+  entries.insert(id.into(),json!({"display_name":row["display_name"],"enabled":row["enabled"]!=false,"channel":row["channel"],"priority":row["priority"].as_f64().unwrap_or(1.),"audio":{"mode":"files","file_paths":files,"selection":"fixed","volume":100}}));
+ }
+ crate::catalog::Catalog::parse(&json!({"events":entries}).to_string())
+}
+#[cfg(test)]mod manual_tests{use super::*;
+ #[test]fn manual_projection_has_no_triggers_or_decisions(){let root=std::env::temp_dir();let d=json!({"rule_schema":{"version":3},"parameters":{"sound":{"SOUNDS":{"A":{"file":"missing.mp3"}}}},"audio_pools":{"A":{"sound_keys":["A"]}},"events":{"A":{"display_name":"A","channel":"main","priority":6.5,"audio":{"ref":"audio_pools.A"},"trigger":{"source":"semantic.kill"}}}});let c=manual_catalog(&d,&root).unwrap();assert!(c.events["A"].trigger.is_none());assert!(c.decisions.is_empty());}
+}

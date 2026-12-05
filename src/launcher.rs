@@ -158,7 +158,7 @@ pub fn run()->Result<(),Box<dyn std::error::Error>>{
  let (probe_tx,probe_rx)=mpsc::channel();
  let event_root=PathBuf::from(string(&cfg["paths"]["event_root"]));if !event_root.as_os_str().is_empty()&&event_root.is_relative(){cfg["paths"]["event_root"]=json!(root.join(event_root));}
  let worker=OwnedWorker::default();let hwnd=Arc::new(AtomicIsize::new(0));let (media_tx,media_rx)=mpsc::channel();
- let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,appearance_base:appearance.clone(),appearance,appearance_dirty:false,acrylic_active:false,acrylic_attempt:None,images:crate::native_appearance::Images::default(),asset_doc:None,control_volumes:crate::volumes::Volumes::load(&crate::background::sibling_path(&state,".volumes.json")),preview:None,asset_id:String::new(),asset_filter:String::new(),next_assets:Instant::now(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:worker.clone(),hwnd:hwnd.clone(),media_tx,media_rx,media_busy:false,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
+ let mut app=Launcher{root,path,cfg,light,preset,custom_title,port_edit,appearance_base:appearance.clone(),appearance,appearance_dirty:false,acrylic_active:false,acrylic_attempt:None,images:crate::native_appearance::Images::default(),asset_doc:None,manual_mode:false,control_volumes:crate::volumes::Volumes::load(&crate::background::sibling_path(&state,".volumes.json")),preview:None,asset_id:String::new(),asset_filter:String::new(),next_assets:Instant::now(),master:None,master_dirty:false,ready:false,snapshot:Value::Null,probe_tx,probe_rx,probe_busy:false,next_probe:Instant::now(),started_at:None,open_when_ready:false,child:worker.clone(),hwnd:hwnd.clone(),media_tx,media_rx,media_busy:false,status:"請先選擇音效資料夾，再啟動引擎。".into(),client,page:Page::Overview,close_to_tray,exit_requested:false,tray:None,tray_rx:rx};
  eframe::run_native("LOL Sound Engine",eframe::NativeOptions{viewport:egui::ViewportBuilder::default().with_inner_size([1060.,720.]).with_min_inner_size([830.,570.]).with_decorations(!custom_title).with_transparent(true).with_icon(egui::IconData{rgba:crate::brand_icon::rgba(64),width:64,height:64}),..Default::default()},Box::new(move|cc|{cc.egui_ctx.set_fonts(fonts);Palette::new(light,preset).style(&cc.egui_ctx,light);match make_tray(cc.egui_ctx.clone(),tx,worker,hwnd){Ok(tray)=>app.tray=Some(tray),Err(e)=>app.status=format!("系統匣初始化失敗：{e}")};Ok(Box::new(app))})).map_err(|e|e.to_string().into())
 }
 fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hwnd:Arc<AtomicIsize>)->Result<TrayIcon,Box<dyn std::error::Error>>{
@@ -177,8 +177,8 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hw
  }));
  Ok(tray)
 }
-struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>,appearance:Option<Appearance>}
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,control_volumes:crate::volumes::Volumes,preview:Option<LocalPreview>,asset_id:String,asset_filter:String,next_assets:Instant,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>,appearance:Option<Appearance>,volumes:Option<crate::volumes::Volumes>,manual:bool}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,manual_mode:bool,control_volumes:crate::volumes::Volumes,preview:Option<LocalPreview>,asset_id:String,asset_filter:String,next_assets:Instant,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 const BGM_CATEGORIES:[(&str,&str);6]=[("advantage_12","12分鐘順風"),("disadvantage_12","12分鐘逆風"),("advantage_22","22分鐘順風"),("disadvantage_22","22分鐘逆風"),("advantage_32","32分鐘順風"),("disadvantage_32","32分鐘逆風")];
 fn choose_bgm(ui:&mut egui::Ui,label:&str,value:&mut Value,root:&std::path::Path,default:&str){
  ui.label(label);ui.horizontal_wrapped(|ui|{let mut raw=string(value);if ui.add(egui::TextEdit::singleline(&mut raw).desired_width(290.)).changed(){*value=json!(raw);}
@@ -227,6 +227,54 @@ impl Launcher{
  fn read_control_volumes(&mut self){
   if self.ready{if let Ok(v)=self.api("/api/volumes",None){if let Ok(v)=serde_json::from_value(v){self.control_volumes=v;}}}
   else if self.child.is_none(){self.control_volumes=crate::volumes::Volumes::load(&self.volume_path());}
+ }
+ fn mixer_footer(&mut self,ui:&mut egui::Ui,p:Palette){
+  let mut command=None;let mut gain_edit=None;
+  let snap=&self.snapshot;let ready=self.ready;let volumes=&self.control_volumes;
+  ui.columns(3,|cols|{
+   for (idx,ch) in ["exception","main","background"].into_iter().enumerate(){
+    let ui=&mut cols[idx];let bg=ch=="background";
+    let deck=snap["event_decks"].as_array().and_then(|a|a.iter().find(|d|d["channel"]==ch&&d["retiring"]!=true));
+    let id=deck.and_then(|d|d["id"].as_str()).unwrap_or("");
+    let name=if bg{snap["track_name"].as_str()}else{deck.and_then(|d|d["name"].as_str())};
+    let pos=if bg{snap["background_position_ms"].as_u64()}else{snap["playback_positions"][id].as_u64()}.unwrap_or(0);
+    let dur=if bg{snap["background_duration_ms"].as_u64()}else{snap["playback_durations"][id].as_u64()}.unwrap_or(0);
+    let paused=if bg{snap["background_paused"]==true}else{deck.is_some_and(|d|d["paused"]==true)};
+    let active=ready&&name.is_some();
+    egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.,p.line)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(8)).show(ui,|ui|{
+     ui.set_min_width(ui.available_width());ui.label(egui::RichText::new(ch.to_uppercase()).size(12.).color(p.accent).strong());
+     ui.label(egui::Label::new(name.unwrap_or("沒有播放中的音效")).truncate());
+     let seek_id=ui.id().with("seek");let mut value=ui.data_mut(|d|d.get_temp::<f64>(seek_id)).unwrap_or(pos as f64);
+     let width=ui.available_width();let resp=visible_slider(ui,p,&mut value,dur.max(1) as f64,active&&dur>0,width);
+     if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(seek_id,value));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(seek_id));command=Some(json!({"channel":ch,"action":"seek","position_ms":value as u64}));}
+     muted(ui,p,format!("{:02}:{:02} / {:02}:{:02}",pos/60000,pos/1000%60,dur/60000,dur/1000%60));
+     ui.horizontal_wrapped(|ui|{
+      if ui.add_enabled(active,egui::Button::new("−5s")).clicked(){command=Some(json!({"channel":ch,"action":"jump","delta_ms":-5000}));}
+      if ui.add_enabled(active,egui::Button::new(if paused{"播放"}else{"暫停"})).clicked(){command=Some(json!({"channel":ch,"action":if paused{"resume"}else{"pause"}}));}
+      if ui.add_enabled(active,egui::Button::new("+5s")).clicked(){command=Some(json!({"channel":ch,"action":"jump","delta_ms":5000}));}
+      if ui.add_enabled(active,egui::Button::new("停止")).clicked(){command=Some(json!({"channel":ch,"action":"stop"}));}
+      if bg&&ui.add_enabled(ready,egui::Button::new("下一首")).clicked(){command=Some(json!({"channel":ch,"action":"next"}));}
+     });
+     let mut v=match ch{"main"=>volumes.main,"exception"=>volumes.exception,_=>volumes.background};
+     let vol_id=ui.id().with("channel_gain");v=ui.data_mut(|d|d.get_temp::<f64>(vol_id)).unwrap_or(v);
+     ui.horizontal(|ui|{let width=(ui.available_width()-55.).max(50.);let resp=visible_slider(ui,p,&mut v,100.,ready||self.child.is_none(),width);ui.label(format!("{v:.0}%"));
+      if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(vol_id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(vol_id));gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
+     });
+     let gain=if bg{snap["gain"].as_f64()}else{deck.and_then(|d|d["gain"].as_f64())}.unwrap_or(0.);
+     muted(ui,p,format!("有效音量 {:.1}%",gain*100.));
+    });
+   }
+  });
+  ui.horizontal(|ui|{ui.label("全域總音量");let id=ui.id().with("master_footer");let mut v=ui.data_mut(|d|d.get_temp::<f64>(id)).unwrap_or(self.control_volumes.master);let width=(ui.available_width()-55.).min(400.);let resp=visible_slider(ui,p,&mut v,100.,self.ready||self.child.is_none(),width);ui.label(format!("{v:.0}%"));if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(id));gain_edit=Some(json!({"scope":"master","volume":v}));}});
+  if let Some(v)=command{self.status=self.api("/api/transport",Some(&v)).map(|_|"播放控制已送出".into()).unwrap_or_else(|e|e);}
+  if let Some(v)=gain_edit{self.status=self.apply_gain(v).map(|_|"音量已保存".into()).unwrap_or_else(|e|e);}
+ }
+ fn apply_gain(&mut self,v:Value)->Result<(),String>{
+  if self.ready{let result=self.api("/api/volumes",Some(&v))?;self.control_volumes=serde_json::from_value(result["volumes"].clone()).map_err(|e|e.to_string())?;}
+  else if self.child.is_none(){let path=self.volume_path();let mut volumes=crate::volumes::Volumes::load(&path);volumes.apply(serde_json::from_value(v).map_err(|e|e.to_string())?).map_err(str::to_owned)?;if let Some(parent)=path.parent(){std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}crate::background::save_state(&volumes,&path).map_err(|e|e.to_string())?;self.control_volumes=volumes;}
+  else{return Err("引擎尚未就緒".into());}
+  self.master=Some(self.control_volumes.master);
+  if let Some(preview)=&self.preview{preview.sink.set_volume(self.control_volumes.gain(preview.channel,&preview.id,Some(&preview.key)) as f32);}Ok(())
  }
  fn apply_output(&mut self)->Result<(),String>{
   if self.ready{self.api("/api/output",Some(&self.cfg["output"]))?;}
@@ -315,7 +363,7 @@ impl Launcher{
  }
  fn probe(&mut self,ctx:&egui::Context){
   while let Ok(p)=self.probe_rx.try_recv(){self.probe_busy=false;if self.child.id()!=Some(p.pid){continue;}
-   self.ready=p.ready;if p.ready{if let Some(a)=p.appearance{self.sync_appearance(a);}self.snapshot=p.snapshot;if !self.master_dirty{self.master=p.master.or(self.master);}if self.open_when_ready{self.open_when_ready=false;self.launch_browser();}}
+   self.ready=p.ready;self.manual_mode=p.manual;if p.ready{if let Some(v)=p.volumes{self.control_volumes=v;}if let Some(a)=p.appearance{self.sync_appearance(a);}self.snapshot=p.snapshot;if !self.master_dirty{self.master=p.master.or(self.master);}if self.open_when_ready{self.open_when_ready=false;self.launch_browser();}}
   }
   if self.child.is_none(){self.ready=false;return;}
   if self.open_when_ready&&self.started_at.is_some_and(|t|t.elapsed()>Duration::from_secs(15))&&!self.ready{self.open_when_ready=false;self.status="本機服務未就緒，請查看 Data/engine.log".into();}
@@ -325,10 +373,10 @@ impl Launcher{
   let tx=self.probe_tx.clone();let client=self.client.clone();let origin=self.origin();let ctx=ctx.clone();
   std::thread::spawn(move||{
    let get=|path:&str|client.get(format!("{origin}{path}")).send().ok().and_then(|r|r.error_for_status().ok()).and_then(|r|r.json::<Value>().ok());
-   let ready=get("/api/health").is_some_and(|v|v["engine"]=="lol-sound-engine"&&v["pid"].as_u64()==Some(pid as u64));
+   let health=get("/api/health").unwrap_or(Value::Null);let ready=health["engine"]=="lol-sound-engine"&&health["pid"].as_u64()==Some(pid as u64);let manual=ready&&health["manual_v3"]==true;
    let snapshot=if ready{get("/api/background-preview").unwrap_or(Value::Null)}else{Value::Null};
-   let master=if ready{get("/api/volumes").and_then(|v|v["master"].as_f64())}else{None};
-   let appearance=if ready{get("/api/appearance").and_then(|v|serde_json::from_value(v).ok())}else{None};let _=tx.send(Probe{pid,ready,snapshot,master,appearance});ctx.request_repaint();
+   let volumes:Option<crate::volumes::Volumes>=if ready{get("/api/volumes").and_then(|v|serde_json::from_value(v).ok())}else{None};let master=volumes.as_ref().map(|v|v.master);
+   let appearance=if ready{get("/api/appearance").and_then(|v|serde_json::from_value(v).ok())}else{None};let _=tx.send(Probe{pid,ready,snapshot,master,appearance,volumes,manual});ctx.request_repaint();
   });
  }
  fn failure_text(&self)->String{
@@ -345,7 +393,7 @@ impl Launcher{
   crate::jsonc_edit::save_settings(&self.path,&self.cfg)
  }
  fn reset_stopped(&mut self){
-  self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.snapshot=Value::Null;
+  self.manual_mode=false;self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.snapshot=Value::Null;
   let state=self.state_path();
   for (key,suffix) in [("output",".output.json"),("source",".source.json")]{if let Ok(raw)=std::fs::read_to_string(crate::background::sibling_path(&state,suffix)){if let Ok(v)=serde_json::from_str::<Value>(&raw){self.cfg[key]=v;}}}
  }
@@ -358,7 +406,8 @@ impl Launcher{
   let probe=std::net::TcpListener::bind(("127.0.0.1",port))?;drop(probe);
   let event_file=crate::official_preset::ensure_selected(&self.root,&self.cfg)?;
   crate::official_preset::sync_path(&self.root,&mut self.cfg);
-  let catalog=crate::catalog::Catalog::load(&event_file)?;catalog.create_folders(&root)?;
+  let doc=crate::official_preset::document(&event_file)?;let manual=doc["preview_only"]==true;
+  if manual{crate::rule_inspect::manual_catalog(&doc["parsed"],&root)?;std::fs::create_dir_all(&root)?;}else{let catalog=crate::catalog::Catalog::load(&event_file)?;catalog.create_folders(&root)?;}
   self.cfg["paths"]["events_file"]=json!(event_file);
   let default=string(&self.cfg["paths"]["bgm_default"]);
   if default.is_empty()||default=="./assets/bgm/default"{let p=root.join("背景音樂").join("整局");std::fs::create_dir_all(&p)?;self.cfg["paths"]["bgm_default"]=json!(p);}
@@ -379,7 +428,7 @@ impl Launcher{
   crate::background::save_state(&self.cfg["source"],&crate::background::sibling_path(&shuffle,".source.json"))?;
   crate::Config::load(&self.path)?;
   let log=std::fs::File::create(self.root.join("Data").join("engine.log"))?;
-  self.child.set(Command::new(std::env::current_exe()?).arg("--config").arg(&self.path).stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn()?,port);
+  let mut command=Command::new(std::env::current_exe()?);command.arg("--config").arg(&self.path);if manual{command.arg("--manual-v3");}self.child.set(command.stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn()?,port);
   self.ready=false;self.master_dirty=false;self.started_at=Some(Instant::now());self.next_probe=Instant::now();
   Ok(())
  }
@@ -466,7 +515,7 @@ impl eframe::App for Launcher{
   egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
    for (page,name) in [(Page::Overview,"總覽"),(Page::Control,"音效控制"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){if self.page!=page{self.preview=None;if page==Page::Control{self.read_control_volumes();}}self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
-   ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v1.0.0 RC1  /  正式版候選");ui.separator();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{"服務已就緒"}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
+   ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v1.0.0 RC1  /  正式版候選");ui.separator();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{if self.manual_mode{"V3 手動測試"}else{"服務已就緒"}}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
   });
   egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(22,12))).show(ctx,|ui|{
    ui.horizontal_wrapped(|ui|{
@@ -474,6 +523,8 @@ impl eframe::App for Launcher{
     if action(ui,p,"停止引擎",self.child.is_some(),ActionStyle::Danger).clicked(){self.stop();self.status="引擎已停止".into();}
     if action(ui,p,"開啟網頁管理面板",true,ActionStyle::Secondary).clicked(){self.open_web();}
    });muted(ui,p,&self.status);
+   if self.manual_mode{muted(ui,p,"V3 手動測試模式：自動遊戲事件未啟用。");}
+   self.mixer_footer(ui,p);
   });
   egui::CentralPanel::default().frame(egui::Frame::new().fill(p.bg).inner_margin(egui::Margin::same(18))).show(ctx,|ui|{
    if !self.acrylic_active{backdrop(ui,p);}

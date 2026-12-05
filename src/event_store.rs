@@ -12,7 +12,7 @@ fn replace(path:&Path,text:&str)->Result<(),String>{
  let result=(||->std::io::Result<()>{let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;f.write_all(text.as_bytes())?;f.sync_all()?;drop(f);fs::rename(&tmp,path)})();
  if result.is_err(){let _=fs::remove_file(&tmp);}result.map_err(|e|e.to_string())
 }
-pub struct Store{path:PathBuf,good:Arc<Catalog>,good_text:String,pub error:Option<String>,last_seen:Option<String>,blocked_v3:bool}
+pub struct Store{path:PathBuf,good:Arc<Catalog>,good_text:String,pub error:Option<String>,last_seen:Option<String>,blocked_v3:bool,manual_root:Option<PathBuf>,last_scan:std::time::Instant}
 impl Store{
  pub fn open(path:PathBuf)->Result<Self,String>{
   let (good_text,good,error,last_seen)=match read(&path){
@@ -23,9 +23,14 @@ impl Store{
    },
    Err(e)=>{let backup=read(&sidecar(&path,".bak"))?;let c=Catalog::parse(&backup)?;(backup,c,Some(e),None)}
   };
-  Ok(Self{path,good:Arc::new(good),good_text,error,last_seen,blocked_v3:false})
+  Ok(Self{path,good:Arc::new(good),good_text,error,last_seen,blocked_v3:false,manual_root:None,last_scan:std::time::Instant::now()})
  }
+ pub fn open_manual(path:PathBuf,root:PathBuf)->Result<Self,String>{let raw=read(&path)?;let doc=crate::catalog::parse_jsonc(&raw)?;let good=crate::rule_inspect::manual_catalog(&doc,&root)?;Ok(Self{path,good:Arc::new(good),good_text:raw.clone(),error:None,last_seen:Some(raw),blocked_v3:false,manual_root:Some(root),last_scan:std::time::Instant::now()})}
  pub fn refresh(&mut self)->Arc<Catalog>{
+  if let Some(root)=&self.manual_root{
+   let raw=read(&self.path);if self.last_scan.elapsed()<std::time::Duration::from_secs(2)&&raw.as_ref().ok()==self.last_seen.as_ref(){return self.good.clone();}
+   self.last_scan=std::time::Instant::now();match raw{Ok(raw)=>{self.last_seen=Some(raw.clone());match crate::catalog::parse_jsonc(&raw).and_then(|v|crate::rule_inspect::manual_catalog(&v,root)){Ok(c)=>{self.good=Arc::new(c);self.good_text=raw;self.error=None;},Err(e)=>{self.good=Arc::new(Catalog::default());self.error=Some(e);}}},Err(e)=>{self.good=Arc::new(Catalog::default());self.last_seen=None;self.error=Some(e);}}return self.good.clone();
+  }
   match read(&self.path){
    Ok(raw) if self.last_seen.as_ref()==Some(&raw)=>{},
    Ok(raw)=>{self.last_seen=Some(raw.clone());match Catalog::parse(&raw){Ok(c)=>{self.good=Arc::new(c);self.good_text=raw;self.error=None;self.blocked_v3=false;},Err(e)=>{if e==crate::rule_inspect::NOT_RUNNABLE{self.blocked_v3=true;}self.error=Some(e)}}},
@@ -37,6 +42,7 @@ impl Store{
   self.refresh();serde_json::json!({"text":self.last_seen,"last_good":self.good_text,"error":self.error,"parsed":crate::catalog::parse_jsonc(&self.good_text).ok()})
  }
  pub fn save(&mut self,expected:&str,new:&str)->Result<(),SaveError>{
+  if self.manual_root.is_some(){return Err(SaveError::Invalid("V3 手動模式：請停止引擎後由音效資源編輯原始規則".into()));}
   if new.len() as u64>LIMIT{return Err(SaveError::Invalid("Events file exceeds 1 MiB".into()));}
   let c=Catalog::parse(new).map_err(SaveError::Invalid)?;
   if read(&self.path).map_err(SaveError::Io)?!=expected{return Err(SaveError::Conflict);}
