@@ -3,7 +3,7 @@ use serde_json::{Value,json};
 use std::{path::{Path,PathBuf},collections::BTreeMap,fs};
 pub const NOT_RUNNABLE:&str="Events.jsonc V3：可檢視事件與素材，但狀態／動作執行器尚未完成；禁止自動播放，請保留舊系統。";
 pub fn is_v3(v:&Value)->bool{v["rule_schema"]["version"].as_u64()==Some(3)}
-fn lookup<'a>(mut v:&'a Value,mut path:&str)->Option<&'a Value>{
+pub(crate) fn lookup<'a>(mut v:&'a Value,mut path:&str)->Option<&'a Value>{
  loop{
   let o=v.as_object()?;
   let (key,next)=o.keys().filter_map(|k|if path==k{Some((k.as_str(),""))}else{path.strip_prefix(k.as_str()).and_then(|p|p.strip_prefix('.')).map(|p|(k.as_str(),p))}).max_by_key(|(k,_)|k.len())?;
@@ -67,7 +67,7 @@ pub fn inspect(doc:&Value,root:&Path)->Result<Value,String>{
  let mut rows=Vec::new();
  for (id,e) in events{
   let channel=e["channel"].as_str().filter(|s|matches!(*s,"main"|"exception")).ok_or_else(||format!("{id}: 無效 channel"))?;
-  let priority=if channel=="main"{let n=resolve(doc,&e["priority"])?.as_f64().filter(|n|n.is_finite()&&(1.0..=7.0).contains(n)).ok_or_else(||format!("{id}: 無效 priority"))?;json!(n)}else{Value::Null};
+  let priority=if channel=="main"{let n=crate::expressions::evaluate(doc,&Value::Null,&e["priority"]).and_then(|v|v.as_f64()).filter(|n|n.is_finite()&&(1.0..=7.0).contains(n)).ok_or_else(||format!("{id}: 無效 priority"))?;json!(n)}else{Value::Null};
   let audio=&e["audio"];
   let mut pools=Vec::new();
   if audio.get("ref").is_some(){pools.push(pool(doc,audio,root)?);}
