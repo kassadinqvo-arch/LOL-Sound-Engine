@@ -158,7 +158,7 @@ struct Snapshot {
     source: Option<String>,
 }
 #[derive(Clone,Serialize)]
-struct PreviewView{id:String,event:String,file:String,name:String,gain:f64}
+struct PreviewView{id:String,event:String,file:String,name:String,gain:f64,channel:Channel,position_ms:u64,duration_ms:u64,paused:bool,seek:Option<(u64,u64)>}
 #[derive(Clone)]
 struct PreviewItem{view:PreviewView,path:PathBuf,channel:Channel}
 struct Runtime {
@@ -486,11 +486,22 @@ async fn transport_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):J
 
 
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
-struct PreviewEdit{target:String,action:String,event:Option<String>,file:Option<String>}
+struct PreviewEdit{target:String,action:String,event:Option<String>,file:Option<String>,position_ms:Option<u64>,delta_ms:Option<i64>}
 async fn preview_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<PreviewEdit>)->Response{
  if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
  if !matches!(edit.target.as_str(),"obs"|"windows"){return StatusCode::BAD_REQUEST.into_response();}
  if edit.action=="stop"{let mut rt=app.runtime.lock().await;if edit.target=="obs"{rt.preview_obs=None;}else{rt.preview_windows=None;}app.sync_previews(&mut rt);app.publish(&rt);return Json(json!({"ok":true})).into_response();}
+ if matches!(edit.action.as_str(),"pause"|"resume"|"seek"|"jump"){
+  let mut rt=app.runtime.lock().await;
+  let item=if edit.target=="obs"{&mut rt.preview_obs}else{&mut rt.preview_windows};
+  let Some(item)=item.as_mut()else{return StatusCode::CONFLICT.into_response()};
+  if matches!(edit.action.as_str(),"pause"|"resume"){item.view.paused=edit.action=="pause";}else{
+   let n=if edit.action=="jump"{let Some(delta)=edit.delta_ms else{return StatusCode::BAD_REQUEST.into_response()};item.view.position_ms.saturating_add_signed(delta.clamp(-60_000,60_000))}else{let Some(n)=edit.position_ms else{return StatusCode::BAD_REQUEST.into_response()};n};
+   let n=n.min(if item.view.duration_ms>0{item.view.duration_ms.saturating_sub(1)}else{86_400_000});
+   let seq=item.view.seek.map_or(1,|(s,_)|s.wrapping_add(1));item.view.seek=Some((seq,n));item.view.position_ms=n;
+  }
+  app.sync_previews(&mut rt);app.publish(&rt);return Json(json!({"ok":true})).into_response();
+ }
  if edit.action!="play"{return StatusCode::BAD_REQUEST.into_response();}
  if edit.target=="obs"&&(!app.obs_on.load(Ordering::Acquire)||app.player.try_lock().is_ok()){return (StatusCode::CONFLICT,Json(json!({"error":"請先啟用並連線 OBS Player"}))).into_response();}
  if edit.target=="windows"&&!cfg!(windows){return StatusCode::BAD_REQUEST.into_response();}
@@ -500,9 +511,21 @@ async fn preview_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Jso
  let Some(def)=c.events.get(&event)else{return StatusCode::NOT_FOUND.into_response();};
  let Some(path)=c.files(&event,root).into_iter().find(|p|volumes::file_key(root,p).as_ref()==Some(&key))else{return (StatusCode::NOT_FOUND,Json(json!({"error":"找不到對應音效檔案"}))).into_response();};
  let name=path.file_name().map(|n|n.to_string_lossy().into_owned()).unwrap_or_default();let mut rt=app.runtime.lock().await;
- let item=PreviewItem{view:PreviewView{id:uuid::Uuid::new_v4().to_string(),event,file:key,name,gain:0.},path,channel:def.channel};
+ let item=PreviewItem{view:PreviewView{id:uuid::Uuid::new_v4().to_string(),event,file:key,name,gain:0.,channel:def.channel,position_ms:0,duration_ms:0,paused:false,seek:None},path,channel:def.channel};
  if edit.target=="obs"{rt.preview_obs=Some(item);}else{rt.preview_windows=Some(item);}
  app.sync_previews(&mut rt);app.publish(&rt);Json(json!({"ok":true})).into_response()
+}
+async fn preview_position(app:&App,target:&str,id:&str,pos:u64,duration:u64,seek_seq:u64){
+ let mut rt=app.runtime.lock().await;
+ let item=if target=="obs"{&mut rt.preview_obs}else{&mut rt.preview_windows};
+ let Some(item)=item.as_mut().filter(|p|p.view.id==id)else{return};
+ if item.view.seek.map_or(0,|(s,_)|s)!=seek_seq{return;}
+ if pos>86_400_000||duration>86_400_000{return;}
+ let duration=if duration>0{duration}else{item.view.duration_ms};
+ let pos=if duration>0{pos.min(duration)}else{pos};
+ if item.view.position_ms==pos&&item.view.duration_ms==duration{return;}
+ item.view.position_ms=pos;item.view.duration_ms=duration;
+ app.sync_previews(&mut rt);app.publish(&rt);
 }
 async fn finish_preview(app:&App,target:&str,id:&str){
  let mut rt=app.runtime.lock().await;let item=if target=="obs"{&mut rt.preview_obs}else{&mut rt.preview_windows};
@@ -840,7 +863,7 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
                     _ => break,
                 };
                 let Ok(v)=serde_json::from_str::<Value>(&s) else {continue;};
-                if v["action"]=="preview_ended"{if let Some(id)=v["preview_id"].as_str(){finish_preview(&app,"obs",id).await;}}else if !app.native_ready.load(Ordering::Acquire) {player_report(&app,&v).await;}
+                if v["action"]=="preview_position"{if let (Some(id),Some(pos),Some(dur),Some(seq))=(v["preview_id"].as_str(),v["position_ms"].as_u64(),v["duration_ms"].as_u64(),v["seek_seq"].as_u64()){preview_position(&app,"obs",id,pos,dur,seq).await;}}else if v["action"]=="preview_ended"{if let Some(id)=v["preview_id"].as_str(){finish_preview(&app,"obs",id).await;}}else if !app.native_ready.load(Ordering::Acquire) {player_report(&app,&v).await;}
             }
         }
     }

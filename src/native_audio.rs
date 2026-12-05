@@ -94,7 +94,8 @@ pub fn spawn_preview(app:Arc<App>){
  std::thread::Builder::new().name("wasapi-preview".into()).spawn(move||{
   // Keep the resolved output name, not just the configured selector: default
   // output and unavailable-device fallback can change without a settings edit.
-  let mut active:Option<(String,OutputStream,Sink,String)>=None;
+  let mut active:Option<(String,OutputStream,Sink,String,u64,u64)>=None;
+  let mut next_report=Instant::now();
   let mut selected:Option<String>=None;
   let mut next_probe=Instant::now();
   while !*app.shutdown.borrow(){
@@ -103,29 +104,30 @@ pub fn spawn_preview(app:Arc<App>){
    match item{
     None=>{active=None;next_probe=Instant::now();},
     Some(item)=>{
-     let same_item=active.as_ref().is_some_and(|(id,_,_,_)|id==&item.view.id);
+     let same_item=active.as_ref().is_some_and(|(id,_,_,_,_,_)|id==&item.view.id);
      if !same_item{active=None;}
      let now=Instant::now();
      if !same_item||wanted!=selected||now>=next_probe{
       selected=wanted.clone();next_probe=now+Duration::from_secs(2);
       let resolved=resolve_device(wanted.as_deref());
-      let open=|device:&cpal::Device,resume:Duration|->Result<(OutputStream,Sink),String>{
+      let open=|device:&cpal::Device,resume:Duration|->Result<(OutputStream,Sink,u64),String>{
        let (stream,output)=OutputStream::try_from_device(device).map_err(|e|e.to_string())?;
        let source=Decoder::new(BufReader::new(File::open(&item.path).map_err(|e|e.to_string())?)).map_err(|e|e.to_string())?;
+       let duration=source.total_duration().map_or(0,|d|d.as_millis() as u64);
        let sink=Sink::try_new(&output).map_err(|e|e.to_string())?;
        sink.pause();sink.set_volume(item.view.gain as f32);sink.append(source);
        if !resume.is_zero(){sink.try_seek(resume).map_err(|e|e.to_string())?;}
-       Ok((stream,sink))
+       Ok((stream,sink,duration))
       };
       match resolved{
        Some((device,name,_))=>{
-        if active.as_ref().is_none_or(|(_,_,_,applied)|applied!=&name){
-         let resume=active.as_ref().map(|(_,_,sink,_)|sink.get_pos()).unwrap_or_default();
+        if active.as_ref().is_none_or(|(_,_,_,applied,_,_)|applied!=&name){
+         let resume=active.as_ref().map(|(_,_,sink,_,_,_)|sink.get_pos()).unwrap_or_default();
          match open(&device,resume){
-          Ok((stream,sink))=>{
-           // Only replace a working stream once the replacement is ready.
-           active=None;sink.play();
-           active=Some((item.view.id.clone(),stream,sink,name));
+          Ok((stream,sink,duration))=>{
+           let seq=active.as_ref().map_or(0,|(_,_,_,_,_,seq)|*seq);
+           drop(active.take());if !item.view.paused{sink.play();}
+           active=Some((item.view.id.clone(),stream,sink,name,duration,seq));
           },
           Err(e)=>{
            eprintln!("Windows preview output: {e}");
@@ -139,9 +141,12 @@ pub fn spawn_preview(app:Arc<App>){
        }
       }
      }
-     if let Some((id,_,sink,_))=&active{
+     if let Some((id,_,sink,_,duration,seq))=&mut active{
+      if let Some((next,pos))=item.view.seek{if next!=*seq{match sink.try_seek(Duration::from_millis(pos)){Ok(())=>*seq=next,Err(e)=>{eprintln!("Windows preview seek: {e}");*seq=next;}}}}
+      if item.view.paused{sink.pause();}else{sink.play();}
       sink.set_volume(item.view.gain as f32);
       if sink.empty(){handle.block_on(crate::finish_preview(&app,"windows",id));active=None;}
+      else if now>=next_report{next_report=now+Duration::from_millis(250);handle.block_on(crate::preview_position(&app,"windows",id,sink.get_pos().as_millis() as u64,*duration,*seq));}
      }
     }
    }

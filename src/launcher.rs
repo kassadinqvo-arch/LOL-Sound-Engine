@@ -229,44 +229,64 @@ impl Launcher{
   else if self.child.is_none(){self.control_volumes=crate::volumes::Volumes::load(&self.volume_path());}
  }
  fn mixer_footer(&mut self,ui:&mut egui::Ui,p:Palette){
-  let mut command=None;let mut gain_edit=None;
+  let mut command:Option<(&str,Value)>=None;let mut gain_edit=None;
   let snap=&self.snapshot;let ready=self.ready;let volumes=&self.control_volumes;
-  ui.columns(3,|cols|{
+  let collapsed_id=egui::Id::new("mixer.collapsed");
+  let mut collapsed=ui.data_mut(|d|d.get_temp::<bool>(collapsed_id)).unwrap_or(false);
+  ui.horizontal(|ui|{if ui.small_button(if collapsed{"展開混音器"}else{"收合混音器"}).clicked(){collapsed=!collapsed;ui.data_mut(|d|d.insert_temp(collapsed_id,collapsed));}});
+  if !collapsed{ui.columns(3,|cols|{
    for (idx,ch) in ["exception","main","background"].into_iter().enumerate(){
-    let ui=&mut cols[idx];let bg=ch=="background";
+    let ui=&mut cols[idx];let bg=ch=="background";let mut cp=p;
+    cp.accent=match ch{"exception"=>rgb(183,161,235),"background"=>rgb(105,205,185),_=>p.accent};
     let deck=snap["event_decks"].as_array().and_then(|a|a.iter().find(|d|d["channel"]==ch&&d["retiring"]!=true));
-    let id=deck.and_then(|d|d["id"].as_str()).unwrap_or("");
-    let name=if bg{snap["track_name"].as_str()}else{deck.and_then(|d|d["name"].as_str())};
-    let pos=if bg{snap["background_position_ms"].as_u64()}else{snap["playback_positions"][id].as_u64()}.unwrap_or(0);
-    let dur=if bg{snap["background_duration_ms"].as_u64()}else{snap["playback_durations"][id].as_u64()}.unwrap_or(0);
-    let paused=if bg{snap["background_paused"]==true}else{deck.is_some_and(|d|d["paused"]==true)};
-    let active=ready&&name.is_some();
-    egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.,p.line)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(8)).show(ui,|ui|{
-     ui.set_min_width(ui.available_width());ui.label(egui::RichText::new(ch.to_uppercase()).size(12.).color(p.accent).strong());
-     ui.add(egui::Label::new(name.unwrap_or("沒有播放中的音效")).truncate());
-     let seek_id=ui.id().with("seek");let mut value=ui.data_mut(|d|d.get_temp::<f64>(seek_id)).unwrap_or(pos as f64);
-     let width=ui.available_width();let resp=visible_slider(ui,p,&mut value,dur.max(1) as f64,active&&dur>0,width);
-     if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(seek_id,value));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(seek_id));command=Some(json!({"channel":ch,"action":"seek","position_ms":value as u64}));}
-     muted(ui,p,format!("{:02}:{:02} / {:02}:{:02}",pos/60000,pos/1000%60,dur/60000,dur/1000%60));
-     ui.horizontal_wrapped(|ui|{
-      if ui.add_enabled(active,egui::Button::new("−5s")).clicked(){command=Some(json!({"channel":ch,"action":"jump","delta_ms":-5000}));}
-      if ui.add_enabled(active,egui::Button::new(if paused{"播放"}else{"暫停"})).clicked(){command=Some(json!({"channel":ch,"action":if paused{"resume"}else{"pause"}}));}
-      if ui.add_enabled(active,egui::Button::new("+5s")).clicked(){command=Some(json!({"channel":ch,"action":"jump","delta_ms":5000}));}
-      if ui.add_enabled(active,egui::Button::new("停止")).clicked(){command=Some(json!({"channel":ch,"action":"stop"}));}
-      if bg&&ui.add_enabled(ready,egui::Button::new("下一首")).clicked(){command=Some(json!({"channel":ch,"action":"next"}));}
+    let obs=&snap["preview_obs"];let win=&snap["preview_windows"];
+    let has_obs=!bg&&obs["channel"]==ch;let has_win=!bg&&win["channel"]==ch;
+    let select_id=egui::Id::new(("mixer",ch,"source"));
+    let mut target=ui.data_mut(|d|d.get_temp::<String>(select_id)).unwrap_or_default();
+    if (target=="obs"&&!has_obs)||(target=="windows"&&!has_win)||target.is_empty(){target=if deck.is_some()||bg{"live"}else if has_obs{"obs"}else if has_win{"windows"}else{"live"}.into();}
+    if target=="live"&&!bg&&deck.is_none(){if has_obs{target="obs".into();}else if has_win{target="windows".into();}}
+    ui.push_id(("mixer",ch),|ui|{
+     egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.0_f32,p.line)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(7)).show(ui,|ui|{
+      ui.set_min_width(ui.available_width());ui.spacing_mut().item_spacing.y=3.;
+      ui.horizontal(|ui|{ui.label(egui::RichText::new(ch.to_uppercase()).size(12.).color(cp.accent).strong());
+       if !bg{if deck.is_some()&&ui.selectable_label(target=="live","正式").clicked(){target="live".into();}if has_obs&&ui.selectable_label(target=="obs","OBS").clicked(){target="obs".into();}if has_win&&ui.selectable_label(target=="windows","Windows").clicked(){target="windows".into();}}
+      });
+      ui.data_mut(|d|d.insert_temp(select_id,target.clone()));
+      let preview=match target.as_str(){"obs"=>Some(obs),"windows"=>Some(win),_=>None};
+      let id=deck.and_then(|d|d["id"].as_str()).unwrap_or("");
+      let name=if let Some(v)=preview{v["name"].as_str()}else if bg{snap["track_name"].as_str()}else{deck.and_then(|d|d["name"].as_str())};
+      let pos=if let Some(v)=preview{v["position_ms"].as_u64()}else if bg{snap["background_position_ms"].as_u64()}else{snap["playback_positions"][id].as_u64()}.unwrap_or(0);
+      let dur=if let Some(v)=preview{v["duration_ms"].as_u64()}else if bg{snap["background_duration_ms"].as_u64()}else{snap["playback_durations"][id].as_u64()}.unwrap_or(0);
+      let paused=if let Some(v)=preview{v["paused"]==true}else if bg{snap["background_paused"]==true}else{deck.is_some_and(|d|d["paused"]==true)};
+      let active=ready&&name.is_some();
+      let make_command=|action:&str,extra:Value|{let (route,mut body)=if preview.is_some(){("/api/listen",json!({"target":target,"action":action}))}else{("/api/transport",json!({"channel":ch,"action":action}))};if let Some(fields)=extra.as_object(){for (k,v) in fields{body[k]=v.clone();}}(route,body)};
+      ui.add(egui::Label::new(name.unwrap_or("待命中")).truncate()).on_hover_text(name.unwrap_or("待命中"));
+      let seek_id=egui::Id::new(("mixer",ch,target.as_str(),"seek"));let mut value=ui.data_mut(|d|d.get_temp::<f64>(seek_id)).unwrap_or(pos as f64);
+      let width=ui.available_width();let resp=ui.push_id(("seek",target.as_str()),|ui|visible_slider(ui,cp,&mut value,dur.max(1) as f64,active&&dur>0,width)).inner;
+      if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(seek_id,value));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(seek_id));command=Some(make_command("seek",json!({"position_ms":value as u64})));}
+      muted(ui,p,format!("{:02}:{:02} / {:02}:{:02}",value as u64/60000,value as u64/1000%60,dur/60000,dur/1000%60));
+      ui.horizontal(|ui|{
+       if ui.add_enabled(active,egui::Button::new("−5s").small()).clicked(){command=Some(make_command("jump",json!({"delta_ms":-5000})));}
+       if ui.add_enabled(active,egui::Button::new(if paused{"播放"}else{"暫停"}).small()).clicked(){command=Some(make_command(if paused{"resume"}else{"pause"},json!({})));}
+       if ui.add_enabled(active,egui::Button::new("+5s").small()).clicked(){command=Some(make_command("jump",json!({"delta_ms":5000})));}
+       if ui.add_enabled(active,egui::Button::new("停止").small()).clicked(){command=Some(make_command("stop",json!({})));}
+       if bg&&ui.add_enabled(ready,egui::Button::new("下一首").small()).clicked(){command=Some(make_command("next",json!({})));}
+      });
+      let mut v=match ch{"main"=>volumes.main,"exception"=>volumes.exception,_=>volumes.background};
+      let vol_id=egui::Id::new(("mixer",ch,"volume"));v=ui.data_mut(|d|d.get_temp::<f64>(vol_id)).unwrap_or(v);
+      ui.horizontal(|ui|{let width=(ui.available_width()-58.).max(35.);let resp=ui.push_id("volume",|ui|visible_slider(ui,cp,&mut v,100.,ready||self.child.is_none(),width)).inner;
+       let mut numeric=v;let number=ui.add_enabled(ready||self.child.is_none(),egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%"));
+       if number.changed(){v=numeric;gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
+       if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(vol_id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(vol_id));gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
+      });
+      let gain=if let Some(v)=preview{v["gain"].as_f64()}else if bg{snap["gain"].as_f64()}else{deck.and_then(|d|d["gain"].as_f64())}.unwrap_or(0.);
+      muted(ui,p,format!("有效音量 {:.1}%",gain*100.));
      });
-     let mut v=match ch{"main"=>volumes.main,"exception"=>volumes.exception,_=>volumes.background};
-     let vol_id=ui.id().with("channel_gain");v=ui.data_mut(|d|d.get_temp::<f64>(vol_id)).unwrap_or(v);
-     ui.horizontal(|ui|{let width=(ui.available_width()-55.).max(50.);let resp=visible_slider(ui,p,&mut v,100.,ready||self.child.is_none(),width);ui.label(format!("{v:.0}%"));
-      if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(vol_id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(vol_id));gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
-     });
-     let gain=if bg{snap["gain"].as_f64()}else{deck.and_then(|d|d["gain"].as_f64())}.unwrap_or(0.);
-     muted(ui,p,format!("有效音量 {:.1}%",gain*100.));
     });
    }
-  });
-  ui.horizontal(|ui|{ui.label("全域總音量");let id=ui.id().with("master_footer");let mut v=ui.data_mut(|d|d.get_temp::<f64>(id)).unwrap_or(self.control_volumes.master);let width=(ui.available_width()-55.).min(400.);let resp=visible_slider(ui,p,&mut v,100.,self.ready||self.child.is_none(),width);ui.label(format!("{v:.0}%"));if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(id));gain_edit=Some(json!({"scope":"master","volume":v}));}});
-  if let Some(v)=command{self.status=self.api("/api/transport",Some(&v)).map(|_|"播放控制已送出".into()).unwrap_or_else(|e|e);}
+  });}
+  ui.horizontal(|ui|{ui.label("MASTER");let id=egui::Id::new("mixer.master.volume");let mut v=ui.data_mut(|d|d.get_temp::<f64>(id)).unwrap_or(self.control_volumes.master);let width=(ui.available_width()-65.).min(400.);let resp=ui.push_id("master_volume",|ui|visible_slider(ui,p,&mut v,100.,self.ready||self.child.is_none(),width)).inner;let mut numeric=v;if ui.add_enabled(self.ready||self.child.is_none(),egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%")).changed(){gain_edit=Some(json!({"scope":"master","volume":numeric}));}if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(id));gain_edit=Some(json!({"scope":"master","volume":v}));}});
+  if let Some((route,v))=command{self.status=self.api(route,Some(&v)).map(|_|"播放控制已送出".into()).unwrap_or_else(|e|e);}
   if let Some(v)=gain_edit{self.status=self.apply_gain(v).map(|_|"音量已保存".into()).unwrap_or_else(|e|e);}
  }
  fn apply_gain(&mut self,v:Value)->Result<(),String>{
@@ -519,7 +539,7 @@ impl eframe::App for Launcher{
    for (page,name) in [(Page::Overview,"總覽"),(Page::Control,"音效控制"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){if self.page!=page{self.preview=None;if page==Page::Control{self.read_control_volumes();}}self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
    ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v1.0.0 RC1  /  正式版候選");ui.separator();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{if self.manual_mode{"V3 手動測試"}else{"服務已就緒"}}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
   });
-  egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(22,12))).show(ctx,|ui|{
+  egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(16,8))).show(ctx,|ui|{
    ui.horizontal_wrapped(|ui|{
     if primary(ui,p,"啟動引擎",self.child.is_none()).clicked(){self.status=match self.start(){Ok(())=>"引擎程序已啟動，請檢查連線。".into(),Err(e)=>e.to_string()};}
     if action(ui,p,"停止引擎",self.child.is_some(),ActionStyle::Danger).clicked(){self.stop();self.status="引擎已停止".into();}
@@ -791,10 +811,12 @@ fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::pa
          egui::Frame::new().inner_margin(egui::Margin::symmetric(4,5)).show(ui,|ui|{
           ui.horizontal_wrapped(|ui|{
            ui.allocate_ui_with_layout(egui::vec2(220.,28.),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.add(egui::Label::new(egui::RichText::new(filename).size(13.)).truncate()).on_hover_text(&path);});
-           let slider_id=ui.id().with("volume_draft");
+           let slider_id=egui::Id::new(("file.volume",&id,&pool["id"].to_string(),&path));
            let mut volume=ui.data_mut(|d|d.get_temp::<f64>(slider_id)).unwrap_or(stored);
            let active=editable&&key.is_some()&&file["exists"]==true;
-           let resp=visible_slider(ui,p,&mut volume,100.,active,150.);ui.label(egui::RichText::new(format!("{volume:.0}%")).monospace().color(p.accent));
+           let resp=ui.push_id("file_gain",|ui|visible_slider(ui,p,&mut volume,100.,active,150.)).inner;
+           let mut numeric=volume;let number=ui.add_enabled(active,egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%"));
+           if number.changed(){if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume:numeric});}}
            if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(slider_id,volume));}
            if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){
             ui.data_mut(|d|d.remove::<f64>(slider_id));
@@ -860,10 +882,10 @@ fn v3_resources(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,editable:bool)
 }
 
 fn visible_slider(ui:&mut egui::Ui,p:Palette,value:&mut f64,max:f64,enabled:bool,width:f32)->egui::Response{
- let (r,mut response)=ui.allocate_exact_size(egui::vec2(width.max(50.),26.),if enabled{egui::Sense::click_and_drag()}else{egui::Sense::hover()});
+ let (r,mut response)=ui.allocate_exact_size(egui::vec2(width.max(35.),18.),if enabled{egui::Sense::click_and_drag()}else{egui::Sense::hover()});
  let x0=r.left()+7.;let x1=r.right()-7.;let y=r.center().y;
  if enabled&&(response.clicked()||response.dragged()){if let Some(pos)=response.interact_pointer_pos(){let next=(((pos.x-x0)/(x1-x0)).clamp(0.,1.) as f64*max).round();if (*value-next).abs()>f64::EPSILON{*value=next;response.mark_changed();}}}
  let x=x0+(x1-x0)*(*value/max.max(1.)).clamp(0.,1.) as f32;
- let pen=ui.painter();pen.line_segment([egui::pos2(x0,y),egui::pos2(x1,y)],egui::Stroke::new(4.,p.muted.gamma_multiply(0.55)));pen.line_segment([egui::pos2(x0,y),egui::pos2(x,y)],egui::Stroke::new(4.,if enabled{p.accent}else{p.muted}));pen.circle_filled(egui::pos2(x,y),6.,p.text);
+ let pen=ui.painter();pen.line_segment([egui::pos2(x0,y),egui::pos2(x1,y)],egui::Stroke::new(3.0_f32,p.muted.gamma_multiply(0.55)));pen.line_segment([egui::pos2(x0,y),egui::pos2(x,y)],egui::Stroke::new(3.0_f32,if enabled{p.accent}else{p.muted}));pen.circle_filled(egui::pos2(x,y),4.5,p.text);
  response
 }
