@@ -8,7 +8,7 @@ impl Parser<'_>{
  fn take(&mut self,c:u8)->Result<(),String>{self.ws()?;if self.s.as_bytes().get(self.i)!=Some(&c){return Err("invalid JSONC token".into());}self.i+=1;Ok(())}
  fn node(&mut self,depth:usize)->Result<Node,String>{if depth>128{return Err("nested document".into());}self.ws()?;let start=self.i;let mut fields=std::collections::HashMap::new();match self.s.as_bytes().get(self.i).copied(){
  Some(b'{')=>{self.i+=1;self.ws()?;if self.s.as_bytes().get(self.i)!=Some(&b'}'){loop{self.ws()?;if self.s.as_bytes().get(self.i)!=Some(&b'"'){return Err("invalid key".into());}let key=self.string()?;self.take(b':')?;let value=self.node(depth+1)?;if fields.insert(key,value).is_some(){return Err("duplicate key".into());}self.ws()?;if self.s.as_bytes().get(self.i)==Some(&b','){self.i+=1;}else{break;}}}self.take(b'}')?;},
- Some(b'[')=>{self.i+=1;self.ws()?;if self.s.as_bytes().get(self.i)!=Some(&b']'){loop{self.node(depth+1)?;self.ws()?;if self.s.as_bytes().get(self.i)==Some(&b','){self.i+=1;}else{break;}}}self.take(b']')?;},
+ Some(b'[')=>{self.i+=1;self.ws()?;if self.s.as_bytes().get(self.i)!=Some(&b']'){loop{let child=self.node(depth+1)?;fields.insert(fields.len().to_string(),child);self.ws()?;if self.s.as_bytes().get(self.i)==Some(&b','){self.i+=1;}else{break;}}}self.take(b']')?;},
  Some(b'"')=>{self.string()?;},Some(_)=>{while self.s.as_bytes().get(self.i).is_some_and(|c|!c.is_ascii_whitespace()&&!matches!(*c,b','|b'}'|b']'|b'/')){self.i+=1;}if self.i==start{return Err("invalid value".into());}},None=>return Err("unexpected EOF".into())}
  Ok(Node{start,end:self.i,fields})
  }
@@ -49,3 +49,21 @@ pub fn save_settings(path:&std::path::Path,value:&Value)->Result<(),String>{
 #[cfg(test)]mod setting_tests{use super::*;#[test]fn settings_keep_comments_and_insert(){let raw="{// root\n\"paths\":{\"event_root\":\"A\" /* folder */}, // keep\n\"server\":{\"port\":18787}}";let out=merge_value(raw,&[],&serde_json::json!({"paths":{"event_root":"B","bgm_default":"C"},"server":{"port":18787},"launcher":{"theme":"dark"}})).unwrap();assert!(out.contains("/* folder */"));assert!(out.contains("// keep"));assert_eq!(crate::catalog::parse_jsonc(&out).unwrap()["paths"]["bgm_default"],"C");}}
 
 pub fn insert_event(raw:&str,id:&str,rule:&Value)->Result<String,String>{let parsed=crate::catalog::parse_jsonc(raw)?;if parsed["events"].get(id).is_some(){return Err("event ID exists".into());}merge_value(raw,&["events".into(),id.into()],rule)}
+
+ // Replace existing scalar leaves, including array elements. The caller must
+ // supply schema-approved paths; unrelated bytes (including comments) survive.
+ pub(crate) fn replace_leaves(raw:&str,edits:&[(Vec<String>,Value)])->Result<String,String>{
+  let parsed=crate::catalog::parse_jsonc(raw)?;
+  let mut p=Parser{s:raw,i:if raw.starts_with('\u{feff}'){3}else{0}};let tree=p.node(0)?;
+  let mut spans=Vec::new();let mut expected=parsed;
+  for (path,value) in edits{
+   let n=path.iter().try_fold(&tree,|n,k|n.fields.get(k)).ok_or("missing JSONC leaf")?;
+   let mut at=&mut expected;
+   for k in path{at=match at{Value::Array(a)=>a.get_mut(k.parse::<usize>().map_err(|_|"invalid array index")?),Value::Object(o)=>o.get_mut(k),_=>None}.ok_or("missing JSONC value")?;}
+   if !at.is_string()||!value.is_string(){return Err("path edit must replace a string".into());}
+   *at=value.clone();spans.push((n.start,n.end,serde_json::to_string(value).map_err(|e|e.to_string())?));
+  }
+  spans.sort_by_key(|x|std::cmp::Reverse(x.0));let mut out=raw.to_owned();let mut end=raw.len();
+  for (a,b,s) in spans{if b>end||a>b{return Err("overlapping JSONC edits".into());}out.replace_range(a..b,&s);end=a;}
+  if crate::catalog::parse_jsonc(&out)?!=expected{return Err("unexpected JSONC change".into());}Ok(out)
+ }

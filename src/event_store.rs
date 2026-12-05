@@ -109,3 +109,29 @@ pub fn save_v3_pool_folder(path:&Path,expected:&str,pool:&str,folder:Option<&Pat
   assert!(crate::catalog::parse_jsonc(&read(&p).unwrap()).unwrap()["audio_pools"]["A"]["folder_override"].is_null());fs::remove_dir_all(root).unwrap();
  }
 }
+
+ // Commit the original rule and settings together; retain a unique backup
+ // and restore the original rule if saving settings fails.
+ pub fn commit_root_migration(path:&Path,expected:&str,updated:&str,settings:&Path,cfg:&serde_json::Value)->Result<(),String>{
+  if updated.len() as u64>LIMIT{return Err("Events file exceeds 1 MiB".into());}
+  if read(path)?!=expected{return Err("規則已由其他程式修改，請重新讀取".into());}
+  if expected==updated{return crate::jsonc_edit::save_settings(settings,cfg);}
+  let backup=sidecar(path,&format!(".before-path-change-{}.bak",uuid::Uuid::new_v4()));
+  let mut f=fs::OpenOptions::new().write(true).create_new(true).open(&backup).map_err(|e|e.to_string())?;
+  f.write_all(expected.as_bytes()).and_then(|_|f.sync_all()).map_err(|e|e.to_string())?;drop(f);
+  if read(path)?!=expected{return Err("規則已由其他程式修改，請重新讀取".into());}
+  replace(path,updated)?;
+  if let Err(e)=crate::jsonc_edit::save_settings(settings,cfg){
+   if read(path).ok().as_deref()!=Some(updated){return Err(format!("設定儲存失敗：{e}；規則已被外部程式變更，請使用備份：{}",backup.display()));}
+   if let Err(restore)=replace(path,expected){return Err(format!("設定儲存失敗：{e}；規則還原失敗：{restore}；備份：{}",backup.display()));}
+   return Err(format!("設定儲存失敗，已還原原始規則：{e}"));
+  }Ok(())
+ }
+ #[cfg(test)]mod migration_tests{use super::*;
+  #[test]fn rollback_on_settings_failure(){
+   let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&dir).unwrap();
+   let p=dir.join("Events.jsonc");let raw="{\"events\":{}}";let next="{/* changed */\"events\":{}}";fs::write(&p,raw).unwrap();
+   let invalid=dir.join("missing").join("Settings.jsonc");assert!(commit_root_migration(&p,raw,next,&invalid,&serde_json::json!({})).is_err());assert_eq!(read(&p).unwrap(),raw);
+   let settings=dir.join("Settings.jsonc");assert!(commit_root_migration(&p,raw,next,&settings,&serde_json::json!({"paths":{"event_root":"new"}})).is_ok());assert_eq!(read(&p).unwrap(),next);assert!(commit_root_migration(&p,raw,next,&settings,&serde_json::json!({})).is_err());fs::remove_dir_all(dir).unwrap();
+  }
+ }

@@ -20,6 +20,7 @@ mod resources;
 mod delayed;
 mod bgm_policy;
 mod jsonc_edit;
+mod path_migration;
 mod appearance;
 use volumes::{Volumes,Edit as VolumeEdit};
 #[cfg(windows)] mod native_audio;

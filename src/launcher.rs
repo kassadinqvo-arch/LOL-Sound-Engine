@@ -401,6 +401,30 @@ impl Launcher{
   let tail=std::fs::read_to_string(&path).ok().and_then(|s|s.lines().rev().find(|l|!l.trim().is_empty()).map(|l|l.chars().take(350).collect::<String>()));
   match tail{Some(s)=>format!("引擎已退出：{s}"),None=>"引擎已退出，請查看 Data/engine.log".into()}
  }
+ fn change_event_root(&mut self,new:&std::path::Path)->Result<String,String>{
+  if self.child.is_some(){return Err("請先停止引擎".into());}
+  if !new.is_absolute()||!new.is_dir(){return Err("請選擇存在的絕對資料夾".into());}
+  let old=PathBuf::from(string(&self.cfg["paths"]["event_root"]));
+  let path=crate::official_preset::active_path(&self.root,&self.cfg);
+  let mut next=self.cfg.clone();crate::path_migration::settings(&mut next,&old,new);
+  let mut count=0;
+  if path.is_file(){
+   let doc=crate::official_preset::document(&path)?;let raw=doc["text"].as_str().ok_or("缺少原始規則")?;
+   let plan=crate::path_migration::plan(raw,&old,new)?;
+   if plan.count>0{
+    let message=format!("{}\n{} → {}\n將同步修改 {} 個素材路徑，保留優先級、音量、註解與外部資料夾，並建立備份。",if plan.inferred{"從原始規則推斷舊總目錄"}else{"同步原始 Events.jsonc"},plan.old.display(),new.display(),plan.count);
+    if !rfd::MessageDialog::new().set_title("同步音效總目錄").set_description(&message).set_buttons(rfd::MessageButtons::YesNo).show().eq(&rfd::MessageDialogResult::Yes){return Ok("已取消，未修改任何設定".into());}
+    crate::path_migration::settings(&mut next,&plan.old,new);
+   }
+   count=plan.count;crate::official_preset::sync_path(&self.root,&mut next);
+   crate::event_store::commit_root_migration(&path,raw,&plan.text,&self.path,&next)?;
+  }else{
+   if !path.as_os_str().is_empty()&&!crate::official_preset::is_official(&self.root,&self.cfg){return Err("找不到選定的自訂規則，未修改總目錄".into());}
+   crate::official_preset::sync_path(&self.root,&mut next);crate::jsonc_edit::save_settings(&self.path,&next)?;
+  }
+  self.cfg=next;self.asset_doc=None;self.next_assets=Instant::now();self.preview=None;
+  Ok(format!("總目錄已保存，Events.jsonc 同步更新 {count} 個路徑"))
+ }
  fn save_ui(&mut self)->Result<(),String>{
   self.cfg["launcher"]["theme"]=json!(if self.light{"light"}else{"dark"});
   self.cfg["launcher"]["style"]=json!(self.preset.key());
@@ -591,8 +615,16 @@ impl eframe::App for Launcher{
      },
      Page::Paths=>{
       heading(ui,p,"音效資源","選擇總目錄，讓引擎管理事件與背景音樂資料夾。");
-      section(ui,p,"音效總目錄","啟動引擎時自動建立中文事件及背景音樂分類。",|ui|{
-       ui.add_enabled_ui(!running,|ui|{let mut path=string(&self.cfg["paths"]["event_root"]);if ui.add(egui::TextEdit::singleline(&mut path).hint_text("選擇音效資料夾").desired_width(ui.available_width())).changed(){self.cfg["paths"]["event_root"]=json!(path);}if primary(ui,p,"選擇資料夾",true).clicked(){if let Some(p)=rfd::FileDialog::new().pick_folder(){self.cfg["paths"]["event_root"]=json!(p);}}});
+      section(ui,p,"音效總目錄","選擇後同步原始 Events.jsonc 的素材路徑；相對路徑跟隨總目錄。",|ui|{
+       ui.add_enabled_ui(!running,|ui|{
+        let id=egui::Id::new("event_root_draft");let mut path=ui.data_mut(|d|d.get_temp::<String>(id)).unwrap_or_else(||string(&self.cfg["paths"]["event_root"]));
+        let edit=ui.add(egui::TextEdit::singleline(&mut path).hint_text("選擇音效資料夾").desired_width(ui.available_width()));
+        if edit.changed(){ui.data_mut(|d|d.insert_temp(id,path.clone()));}
+        let apply=edit.lost_focus()&&ui.input(|i|i.key_pressed(egui::Key::Enter));
+        let picked=if primary(ui,p,"選擇資料夾",true).clicked(){rfd::FileDialog::new().pick_folder()}else{None};
+        let target=picked.or_else(||(primary(ui,p,"套用總目錄並同步 JSONC",true).clicked()||apply).then(||PathBuf::from(&path)));
+        if let Some(target)=target{self.status=self.change_event_root(&target).unwrap_or_else(|e|e);ui.data_mut(|d|d.remove::<String>(id));}
+       });
        if running{muted(ui,p,"修改總目錄前請停止引擎。");}
        if ui.button("開啟音效總目錄").clicked(){let path=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if path.is_dir(){let _=Command::new("explorer.exe").arg(path).spawn();}}
       });
