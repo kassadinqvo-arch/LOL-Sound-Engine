@@ -20,7 +20,7 @@ fn path_of(doc:&Value,v:&Value,root:&Path)->Result<PathBuf,String>{
  Ok(if p.is_absolute(){p}else{root.join(p)})
 }
 fn file_row(key:&str,p:&Path)->Value{json!({"key":key,"path":p,"exists":p.is_file()})}
-fn pool(doc:&Value,reference:&Value,root:&Path)->Result<Value,String>{
+pub(crate) fn pool(doc:&Value,reference:&Value,root:&Path)->Result<Value,String>{
  let name=reference["ref"].as_str().and_then(|s|s.strip_prefix("audio_pools.")).ok_or("音效池必須引用 audio_pools")?;
  let p=resolve(doc,reference)?;
  let mut rows=Vec::new();let mut warnings=Vec::new();let mut directory=None;

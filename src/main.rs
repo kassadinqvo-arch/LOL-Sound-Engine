@@ -9,6 +9,7 @@ mod official_preset;
 mod decisions;
 mod rule_inspect;
 mod expressions;
+mod v3_rules;
 mod game_source;
 mod rules;
 mod volumes;

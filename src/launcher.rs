@@ -233,8 +233,8 @@ impl Launcher{
   let snap=&self.snapshot;let ready=self.ready;let volumes=&self.control_volumes;
   let collapsed_id=egui::Id::new("mixer.collapsed");
   let mut collapsed=ui.data_mut(|d|d.get_temp::<bool>(collapsed_id)).unwrap_or(false);
-  ui.horizontal(|ui|{if ui.small_button(if collapsed{"展開混音器"}else{"收合混音器"}).clicked(){collapsed=!collapsed;ui.data_mut(|d|d.insert_temp(collapsed_id,collapsed));}});
-  if !collapsed{ui.columns(3,|cols|{
+  ui.horizontal(|ui|{ui.label(egui::RichText::new("MIXER").size(12.).color(p.muted).strong());ui.with_layout(egui::Layout::right_to_left(egui::Align::Center),|ui|{if ui.small_button(if collapsed{"展開 ▾"}else{"收合 ▴"}).clicked(){collapsed=!collapsed;ui.data_mut(|d|d.insert_temp(collapsed_id,collapsed));}});});
+  if !collapsed{let gap=6.0_f32;let total=ui.available_width();let card_width=((total-2.0*gap)/3.0).floor().max(1.0);ui.scope(|ui|{ui.spacing_mut().item_spacing.x=gap;ui.columns(3,|cols|{
    for (idx,ch) in ["exception","main","background"].into_iter().enumerate(){
     let ui=&mut cols[idx];let bg=ch=="background";let mut cp=p;
     cp.accent=match ch{"exception"=>rgb(183,161,235),"background"=>rgb(105,205,185),_=>p.accent};
@@ -247,10 +247,17 @@ impl Launcher{
     if target=="live"&&!bg&&deck.is_none(){if has_obs{target="obs".into();}else if has_win{target="windows".into();}}
     ui.push_id(("mixer",ch),|ui|{
      egui::Frame::new().fill(p.card).stroke(egui::Stroke::new(1.0_f32,p.line)).corner_radius(egui::CornerRadius::same(8)).inner_margin(egui::Margin::same(7)).show(ui,|ui|{
-      ui.set_min_width(ui.available_width());ui.spacing_mut().item_spacing.y=3.;
-      ui.horizontal(|ui|{ui.label(egui::RichText::new(ch.to_uppercase()).size(12.).color(cp.accent).strong());
-       if !bg{if deck.is_some()&&ui.selectable_label(target=="live","正式").clicked(){target="live".into();}if has_obs&&ui.selectable_label(target=="obs","OBS").clicked(){target="obs".into();}if has_win&&ui.selectable_label(target=="windows","Windows").clicked(){target="windows".into();}}
-      });
+      // Frame margin and border must be budgeted OUTSIDE its inner width.
+      let inner=(card_width-16.0).max(1.0);
+      ui.set_width(inner);ui.set_max_width(inner);ui.spacing_mut().item_spacing=egui::vec2(3.,2.);
+      ui.add_sized([inner,15.],egui::Label::new(egui::RichText::new(ch.to_uppercase()).size(12.).color(cp.accent).strong()).truncate());
+      if !bg&&(deck.is_some()||has_obs||has_win){
+       egui::ComboBox::from_id_salt("play_source").width((inner-6.0).max(1.0)).selected_text(match target.as_str(){"obs"=>"OBS","windows"=>"Windows",_=>"正式播放"}).show_ui(ui,|ui|{
+        if deck.is_some(){ui.selectable_value(&mut target,"live".into(),"正式播放");}
+        if has_obs{ui.selectable_value(&mut target,"obs".into(),"OBS 試聽");}
+        if has_win{ui.selectable_value(&mut target,"windows".into(),"Windows 試聽");}
+       });
+      }else{ui.allocate_ui_with_layout(egui::vec2(inner,20.),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.add(egui::Label::new(if bg{"背景音樂"}else{"播放來源：待命"}).truncate());});}
       ui.data_mut(|d|d.insert_temp(select_id,target.clone()));
       let preview=match target.as_str(){"obs"=>Some(obs),"windows"=>Some(win),_=>None};
       let id=deck.and_then(|d|d["id"].as_str()).unwrap_or("");
@@ -260,22 +267,23 @@ impl Launcher{
       let paused=if let Some(v)=preview{v["paused"]==true}else if bg{snap["background_paused"]==true}else{deck.is_some_and(|d|d["paused"]==true)};
       let active=ready&&name.is_some();
       let make_command=|action:&str,extra:Value|{let (route,mut body)=if preview.is_some(){("/api/listen",json!({"target":target,"action":action}))}else{("/api/transport",json!({"channel":ch,"action":action}))};if let Some(fields)=extra.as_object(){for (k,v) in fields{body[k]=v.clone();}}(route,body)};
-      ui.add(egui::Label::new(name.unwrap_or("待命中")).truncate()).on_hover_text(name.unwrap_or("待命中"));
+      ui.add_sized([inner,19.],egui::Label::new(name.unwrap_or("待命中")).truncate()).on_hover_text(name.unwrap_or("待命中"));
       let seek_id=egui::Id::new(("mixer",ch,target.as_str(),"seek"));let mut value=ui.data_mut(|d|d.get_temp::<f64>(seek_id)).unwrap_or(pos as f64);
-      let width=ui.available_width();let resp=ui.push_id(("seek",target.as_str()),|ui|visible_slider(ui,cp,&mut value,dur.max(1) as f64,active&&dur>0,width)).inner;
+      let width=inner;let resp=ui.push_id(("seek",target.as_str()),|ui|visible_slider(ui,cp,&mut value,dur.max(1) as f64,active&&dur>0,width)).inner;
       if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(seek_id,value));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(seek_id));command=Some(make_command("seek",json!({"position_ms":value as u64})));}
       muted(ui,p,format!("{:02}:{:02} / {:02}:{:02}",value as u64/60000,value as u64/1000%60,dur/60000,dur/1000%60));
       ui.horizontal(|ui|{
-       if ui.add_enabled(active,egui::Button::new("−5s").small()).clicked(){command=Some(make_command("jump",json!({"delta_ms":-5000})));}
-       if ui.add_enabled(active,egui::Button::new(if paused{"播放"}else{"暫停"}).small()).clicked(){command=Some(make_command(if paused{"resume"}else{"pause"},json!({})));}
-       if ui.add_enabled(active,egui::Button::new("+5s").small()).clicked(){command=Some(make_command("jump",json!({"delta_ms":5000})));}
-       if ui.add_enabled(active,egui::Button::new("停止").small()).clicked(){command=Some(make_command("stop",json!({})));}
-       if bg&&ui.add_enabled(ready,egui::Button::new("下一首").small()).clicked(){command=Some(make_command("next",json!({})));}
+       let w=((inner-4.0*3.0)/5.0).floor().max(1.0);
+       if mixer_button(ui,active,"−5",w,"倒退 5 秒").clicked(){command=Some(make_command("jump",json!({"delta_ms":-5000})));}
+       if mixer_button(ui,active,if paused{"▶"}else{"Ⅱ"},w,if paused{"繼續"}else{"暫停"}).clicked(){command=Some(make_command(if paused{"resume"}else{"pause"},json!({})));}
+       if mixer_button(ui,active,"+5",w,"快轉 5 秒").clicked(){command=Some(make_command("jump",json!({"delta_ms":5000})));}
+       if mixer_button(ui,active,"■",w,"停止").clicked(){command=Some(make_command("stop",json!({})));}
+       if mixer_button(ui,bg&&ready,if bg{"»"}else{"·"},w,if bg{"下一首"}else{"無下一首"}).clicked(){command=Some(make_command("next",json!({})));}
       });
       let mut v=match ch{"main"=>volumes.main,"exception"=>volumes.exception,_=>volumes.background};
       let vol_id=egui::Id::new(("mixer",ch,"volume"));v=ui.data_mut(|d|d.get_temp::<f64>(vol_id)).unwrap_or(v);
-      ui.horizontal(|ui|{let width=(ui.available_width()-58.).max(35.);let resp=ui.push_id("volume",|ui|visible_slider(ui,cp,&mut v,100.,ready||self.child.is_none(),width)).inner;
-       let mut numeric=v;let number=ui.add_enabled(ready||self.child.is_none(),egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%"));
+      ui.horizontal(|ui|{let width=(inner-55.0-3.0).max(1.0);let resp=ui.push_id("volume",|ui|visible_slider(ui,cp,&mut v,100.,ready||self.child.is_none(),width)).inner;
+       let mut numeric=v;let number=ui.add_enabled_ui(ready||self.child.is_none(),|ui|ui.add_sized([55.,22.],egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%"))).inner;
        if number.changed(){v=numeric;gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
        if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(vol_id,v));if live_due(ui,vol_id){gain_live=Some(json!({"scope":"track","channel":ch,"volume":v}));}}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(vol_id));gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
       });
@@ -284,7 +292,7 @@ impl Launcher{
      });
     });
    }
-  });}
+  });});}
   ui.horizontal(|ui|{ui.label("MASTER");let id=egui::Id::new("mixer.master.volume");let mut v=ui.data_mut(|d|d.get_temp::<f64>(id)).unwrap_or(self.control_volumes.master);let width=(ui.available_width()-65.).min(400.);let resp=ui.push_id("master_volume",|ui|visible_slider(ui,p,&mut v,100.,self.ready||self.child.is_none(),width)).inner;let mut numeric=v;if ui.add_enabled(self.ready||self.child.is_none(),egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%")).changed(){gain_edit=Some(json!({"scope":"master","volume":numeric}));}if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(id,v));if live_due(ui,id){gain_live=Some(json!({"scope":"master","volume":v}));}}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(id));gain_edit=Some(json!({"scope":"master","volume":v}));}});
   if let Some((route,v))=command{self.status=self.api(route,Some(&v)).map(|_|"播放控制已送出".into()).unwrap_or_else(|e|e);}
   if let Some(v)=gain_edit{self.status=self.apply_gain(v).map(|_|"音量已保存".into()).unwrap_or_else(|e|e);}else if let Some(v)=gain_live{if let Err(e)=self.apply_gain_mode(v,false){self.status=e;}}
@@ -378,7 +386,7 @@ impl Launcher{
   if self.open_when_ready&&self.started_at.is_some_and(|t|t.elapsed()>Duration::from_secs(15))&&!self.ready{self.open_when_ready=false;self.status="本機服務未就緒，請查看 Data/engine.log".into();}
   if self.probe_busy||Instant::now()<self.next_probe{return;}
   let Some(pid)=self.child.id()else{return;};
-  self.next_probe=Instant::now()+Duration::from_millis(1500);self.probe_busy=true;
+  self.next_probe=Instant::now()+Duration::from_millis(if self.ready{500}else{1500});self.probe_busy=true;
   let tx=self.probe_tx.clone();let client=self.client.clone();let origin=self.origin();let ctx=ctx.clone();
   std::thread::spawn(move||{
    let get=|path:&str|client.get(format!("{origin}{path}")).send().ok().and_then(|r|r.error_for_status().ok()).and_then(|r|r.json::<Value>().ok());
@@ -524,7 +532,7 @@ impl eframe::App for Launcher{
   egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
    for (page,name) in [(Page::Overview,"總覽"),(Page::Control,"音效控制"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){if self.page!=page{self.preview=None;if page==Page::Control{self.read_control_volumes();}}self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}
-   ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{muted(ui,p,"v1.0.0 RC1  /  正式版候選");ui.separator();ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{if self.manual_mode{"V3 手動測試"}else{"服務已就緒"}}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
+   ui.with_layout(egui::Layout::bottom_up(egui::Align::Min),|ui|{ui.horizontal(|ui|{let (r,_)=ui.allocate_exact_size(egui::vec2(9.,9.),egui::Sense::hover());ui.painter().circle_filled(r.center(),4.,if self.ready{rgb(57,190,139)}else if self.child.is_some(){rgb(226,180,82)}else{p.muted});ui.label(if self.ready{if self.manual_mode{"V3 手動測試"}else{"服務已就緒"}}else if self.child.is_some(){"啟動中"}else{"引擎未啟動"});});});
   });
   egui::TopBottomPanel::bottom("footer").frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::symmetric(16,8))).show(ctx,|ui|{
    ui.horizontal_wrapped(|ui|{
@@ -870,13 +878,17 @@ fn v3_resources(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,editable:bool)
  edit
 }
 
+fn mixer_button(ui:&mut egui::Ui,enabled:bool,label:&str,width:f32,tip:&str)->egui::Response{
+ // A compact fixed-size control, not a minimum-size pill whose text can expand a column.
+ ui.add_enabled_ui(enabled,|ui|ui.add_sized([width,22.],egui::Button::new(egui::RichText::new(label).size(11.)).wrap_mode(egui::TextWrapMode::Truncate))).inner.on_hover_text(tip)
+}
 fn live_due(ui:&mut egui::Ui,id:egui::Id)->bool{
  let stamp=id.with("live_throttle");let now=Instant::now();
  ui.data_mut(|d|{if d.get_temp::<Instant>(stamp).is_none_or(|at|now.saturating_duration_since(at)>=Duration::from_millis(100)){d.insert_temp(stamp,now);true}else{false}})
 }
 fn visible_slider(ui:&mut egui::Ui,p:Palette,value:&mut f64,max:f64,enabled:bool,width:f32)->egui::Response{
- let (r,mut response)=ui.allocate_exact_size(egui::vec2(width.max(35.),18.),if enabled{egui::Sense::click_and_drag()}else{egui::Sense::hover()});
- let x0=r.left()+7.;let x1=r.right()-7.;let y=r.center().y;
+ let (r,mut response)=ui.allocate_exact_size(egui::vec2(width.max(1.),18.),if enabled{egui::Sense::click_and_drag()}else{egui::Sense::hover()});
+ let pad=(r.width()*0.2).min(7.);let x0=r.left()+pad;let x1=(r.right()-pad).max(x0+0.1);let y=r.center().y;
  if enabled&&(response.clicked()||response.dragged()){if let Some(pos)=response.interact_pointer_pos(){let next=(((pos.x-x0)/(x1-x0)).clamp(0.,1.) as f64*max).round();if (*value-next).abs()>f64::EPSILON{*value=next;response.mark_changed();}}}
  let x=x0+(x1-x0)*(*value/max.max(1.)).clamp(0.,1.) as f32;
  let pen=ui.painter();pen.line_segment([egui::pos2(x0,y),egui::pos2(x1,y)],egui::Stroke::new(3.0_f32,p.muted.gamma_multiply(0.55)));pen.line_segment([egui::pos2(x0,y),egui::pos2(x,y)],egui::Stroke::new(3.0_f32,if enabled{p.accent}else{p.muted}));pen.circle_filled(egui::pos2(x,y),4.5,p.text);

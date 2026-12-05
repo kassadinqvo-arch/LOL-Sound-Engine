@@ -2,6 +2,9 @@
 use serde_json::{Value,json};
 use crate::rule_inspect::lookup;
 pub fn evaluate(doc:&Value,ctx:&Value,expression:&Value)->Option<Value>{eval(doc,ctx,expression,0,&mut 4096)}
+pub fn first_match<'a>(doc:&Value,ctx:&Value,rows:&'a [Value])->Option<&'a Value>{
+ rows.iter().find(|r|evaluate(doc,ctx,&r["when"]).and_then(|v|v.as_bool())==Some(true))
+}
 fn finite(v:&Value)->Option<f64>{v.as_f64().filter(|v|v.is_finite())}
 fn equal(a:&Value,b:&Value)->bool{if let (Some(a),Some(b))=(finite(a),finite(b)){a==b}else{a==b}}
 fn truth(v:&Value)->bool{match v{Value::Null=>false,Value::Bool(v)=>*v,Value::Number(_)=>finite(v).is_some_and(|n|n!=0.),Value::String(v)=>!v.is_empty(),Value::Array(v)=>!v.is_empty(),Value::Object(v)=>!v.is_empty()}}
