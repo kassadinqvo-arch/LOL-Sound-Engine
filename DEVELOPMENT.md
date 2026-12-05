@@ -123,3 +123,6 @@ Native advanced tab exports/imports fixed launcher files (Settings/Events JSONC,
 
 ## Security validation and distribution gate
 Reviewed loopback server, source clients, launcher process handling, Python bridge and prior workflow. Added redirect refusal to legacy Riot-status/ViMa clients and Python bridge; centralized foreign-Origin/cross-site rejection and response hardening. Added commit-pinned Actions, pinned toolchain and audit tools, per-run lock recording and locked test/build, RustSec vulnerability and dependency source checks, CycloneDX dependency inventory, explicit package allowlist, manifest and ZIP SHA256, Defender scan gates and provenance attestations. The generated Cargo.lock is not yet committed; actual scan/audit results and attestations are pending CI. Authenticode and browser verdict investigation require external evidence/certificate. No security settings weakened or detection bypasses.
+
+## Restore fast functional development
+Separated heavy dependency audit into on-demand workflow; preview retains tests, EXE/ZIP Defender checks, allowlist, SHA256 and provenance. Superseded preview runs cancel automatically. No runtime feature changes. Resume functional work rather than expanding security scope; full audit before formal distribution.

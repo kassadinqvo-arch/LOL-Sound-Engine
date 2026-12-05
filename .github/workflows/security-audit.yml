@@ -1,0 +1,52 @@
+name: On-demand dependency security audit
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca
+        with:
+          toolchain: '1.100.1'
+          targets: x86_64-pc-windows-msvc
+      - name: Resolve and record dependency lock
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force security-evidence | Out-Null
+          if (!(Test-Path Cargo.lock)) {
+            cargo generate-lockfile
+            if ($LASTEXITCODE -ne 0) { throw 'Lock generation failed' }
+            Write-Warning 'Cargo.lock was not tracked; review and commit the generated lock from security evidence.'
+          }
+          Copy-Item Cargo.lock security-evidence/Cargo.lock
+          rustc --version --verbose | Out-File security-evidence/rust-version.txt -Encoding utf8
+          cargo --version | Out-File security-evidence/cargo-version.txt -Encoding utf8
+      - name: Install pinned Rust security tools
+        run: |
+          cargo install --locked --version 0.23.0 cargo-audit
+          if ($LASTEXITCODE -ne 0) { throw 'cargo-audit install failed' }
+          cargo install --locked --version 0.18.9 cargo-deny
+          if ($LASTEXITCODE -ne 0) { throw 'cargo-deny install failed' }
+      - name: RustSec vulnerability gate
+        shell: pwsh
+        run: |
+          cargo audit --json | Out-File security-evidence/rustsec.json -Encoding utf8
+          if ($LASTEXITCODE -ne 0) { throw 'RustSec audit failed; inspect evidence before distribution' }
+      - name: Dependency sources gate
+        shell: pwsh
+        run: |
+          cargo deny --locked check sources 2>&1 | Tee-Object security-evidence/dependency-sources.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Unapproved dependency source or check failure' }
+      - name: Upload audit evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: LOL-Sound-Engine-dependency-audit
+          path: security-evidence/
+          if-no-files-found: warn

@@ -7,7 +7,7 @@ permissions:
   contents: read
 concurrency:
   group: windows-preview-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: windows-latest
@@ -53,22 +53,6 @@ jobs:
           "DisableArchiveScanning after: $after" | Add-Content -LiteralPath $report
           if ($null -eq $after -or $after -ne $false) { throw 'Archive scanning is still unavailable; check runner policy' }
           'Archive scanning enabled and verified.' | Tee-Object -FilePath $report -Append
-      - name: Install pinned Rust security tools
-        run: |
-          cargo install --locked --version 0.23.0 cargo-audit
-          if ($LASTEXITCODE -ne 0) { throw 'cargo-audit install failed' }
-          cargo install --locked --version 0.18.9 cargo-deny
-          if ($LASTEXITCODE -ne 0) { throw 'cargo-deny install failed' }
-      - name: RustSec vulnerability gate
-        shell: pwsh
-        run: |
-          cargo audit --json | Out-File security-evidence/rustsec.json -Encoding utf8
-          if ($LASTEXITCODE -ne 0) { throw 'RustSec audit failed; inspect evidence before distribution' }
-      - name: Dependency sources gate
-        shell: pwsh
-        run: |
-          cargo deny --locked check sources 2>&1 | Tee-Object security-evidence/dependency-sources.txt
-          if ($LASTEXITCODE -ne 0) { throw 'Unapproved dependency source or check failure' }
       - name: Record exact Windows dependency graph
         shell: pwsh
         run: |
@@ -116,7 +100,7 @@ jobs:
         with:
           subject-path: dist/LOL_Sound_Engine.exe
           sbom-path: security-evidence/sbom.cdx.json
-      - name: Upload only after security gates succeed
+      - name: Upload tested and scanned preview
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: LOL-Sound-Engine-Windows-x64-PREVIEW
