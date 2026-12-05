@@ -225,6 +225,7 @@ async fn run_inputs(app: Arc<App>) {
             let s=match client.get(&url).send().await{Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),_=>None};let name=s.as_ref().map(|_|"legacy_custom");(s,None,name)
         };
         let mut triggers=Vec::new();let mut shared_session=None;
+        let ending=status.as_ref().is_some_and(|s|s.lol.game_end_event_seen);
         if source.is_some(){if let Some(s)=&status{last_ok=Instant::now();shared_session=identity.observe(s,data.as_ref());}else if last_ok.elapsed()>Duration::from_secs(30){identity.expire();}
         if let (Some(id),Some(d),Some(name))=(&shared_session,&data,source_name){for event in cursor.events(name,id,d){triggers.push((id.clone(),event));}}}
         
@@ -247,6 +248,7 @@ async fn run_inputs(app: Arc<App>) {
             let action=if source.is_some(){if status.lol.game_end_event_seen||(!status.lol.in_game&&!status.lol.reconnect_pending){SessionAction::Stop}else if let Some(id)=shared_session{if rt.snap.session.as_ref()==Some(&id){SessionAction::Hold}else{SessionAction::Start(id)}}else{SessionAction::Hold}}else{session_action(&status,rt.snap.session.as_deref())};
             match action {
                 SessionAction::Start(id)=>{
+                    rt.delayed.keep_session(None);rt.pending_cross=None;rt.mixer.stop(Channel::Main);rt.mixer.stop(Channel::Exception);app.sync_events(&mut rt);
                     rt.snap.session=Some(id);
                     rt.snap.active=true;
                     rt.snap.fade_ms=app.config.background.fade_in_ms;
@@ -255,7 +257,7 @@ async fn run_inputs(app: Arc<App>) {
                 SessionAction::Stop if rt.snap.active=>{
                     rt.snap.active=false;
                     rt.snap.fade_ms=app.config.background.fade_out_ms;
-                    rt.snap.session=None;
+                    if !ending{rt.snap.session=None;}else{rt.delayed.keep_session(None);rt.pending_cross=None;}
                     rt.snap.game_time=None;rt.snap.kill_difference=None;rt.snap.desired_category=Category::FullGame;
                 },
                 _=>{},
@@ -268,6 +270,7 @@ async fn run_inputs(app: Arc<App>) {
         let active_session=rt.snap.session.clone();rt.delayed.keep_session(active_session.as_deref());
         drop(rt);
         for (session,event) in triggers{
+            if ending&&event["event"]["EventName"]!="GameEnd"{continue;}
             let _dispatch=app.rule_dispatch.lock().await;
             if let Some(name)=event["event"]["EventName"].as_str(){app.runtime.lock().await.delayed.cancel_event(name);}
             let catalog={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
@@ -278,7 +281,7 @@ async fn run_inputs(app: Arc<App>) {
                 let Some(d)=c.events.get(&id)else{continue};
                 if (d.channel==Channel::Main&&handled_main)||(d.channel==Channel::Exception&&handled_exception){continue;}
                 let Some(t)=d.trigger.as_ref()else{continue;};
-                let delay=t.delay.map_or(0,|x|x.0);
+                let delay=if ending{0}else{t.delay.map_or(0,|x|x.0)};
                 let scheduled={
                   let mut rt=app.runtime.lock().await;
                   if rt.snap.session.as_deref()!=Some(session.as_str())||!rt.delayed.permits(d.channel,d.priority){continue;}
@@ -291,13 +294,14 @@ async fn run_inputs(app: Arc<App>) {
                 }
             }
         }
+        if ending{let mut rt=app.runtime.lock().await;rt.snap.session=None;rt.delayed.keep_session(None);app.publish(&rt);}
     }
 }
 async fn dispatch_rule(app:&Arc<App>,c:&Catalog,id:&str,session:&str)->bool{
  let Some(d)=c.events.get(id).filter(|d|d.enabled)else{return false;};
  let allowed={let rt=app.runtime.lock().await;rt.snap.session.as_deref()==Some(session)&&rt.snap.api_connected&&rt.snap.event_decks.iter().find(|x|x.channel==d.channel&&!x.retiring).is_none_or(|owner|c.events.get(&owner.name).is_none_or(|old|d.priority>=old.priority))};
  if !allowed{return false;}
- let level6=d.trigger.as_ref().is_some_and(|t|t.level6_grace);
+ let level6=d.trigger.as_ref().is_some_and(|t|t.level6_grace&&t.event!="GameEnd");
  let cmd=if d.channel==Channel::Main{EventCommand::Auto{name:id.into(),level6}}else{EventCommand::Play{channel:d.channel,name:id.into()}};
  let mut headers=HeaderMap::new();headers.insert("origin",format!("http://127.0.0.1:{}",app.config.server.port).parse().unwrap());
  event_command(State(app.clone()),headers,Json(cmd)).await.status().is_success()

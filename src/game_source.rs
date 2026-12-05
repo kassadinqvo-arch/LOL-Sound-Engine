@@ -51,7 +51,7 @@ pub struct MatchIdentity{serial:u64,active:bool,clock:Option<f64>,source_key:Opt
 impl MatchIdentity{
  pub fn observe(&mut self,status:&ApiStatus,data:Option<&Value>)->Option<String>{
   if status.lol.reconnect_pending{return self.active.then(||format!("match:{}",self.serial));}
-  if status.lol.game_end_event_seen||!status.lol.in_game{self.active=false;return None;}
+  if status.lol.game_end_event_seen||!status.lol.in_game{let id=self.active.then(||format!("match:{}",self.serial));self.active=false;return id;}
   let clock=status.lol.game_time.filter(|t|t.is_finite()&&*t>=0.0)?;
   let key=format!("{}:{}",status.manager.instance_id,status.lol.session_id);
   let anchor=data.and_then(|d|d["events"]["Events"].as_array()).and_then(|a|a.iter().find(|e|e["EventName"]=="GameStart")).and_then(|e|Some((e["EventID"].as_u64()?,(e["EventTime"].as_f64()?*1000.0).round() as i64)));
@@ -72,14 +72,14 @@ impl Cursor{
   let initial=self.source.is_none();
   if changed{self.seen.clear();}
   self.source=Some(source.into());self.session=Some(session.into());
-  let mut out=Vec::new();
-  for e in events{
+  let mut out=Vec::new();let mut ordered:Vec<_>=events.iter().collect();ordered.sort_by_key(|e|e["EventID"].as_u64().unwrap_or(u64::MAX));
+  for e in ordered{
    let Some(id)=e["EventID"].as_u64()else{continue};if !self.seen.insert(id){continue;}
    // Baseline on first attach/source change, but allow fresh GameStart on a later match.
    let fresh=e["EventTime"].as_f64().zip(data["gameData"]["gameTime"].as_f64()).is_some_and(|(t,now)|now>=t&&now-t<=3.0);
-   if initial{continue;}
+   if initial&&e["EventName"]!="GameEnd"{continue;}
    if !fresh{continue;}
-   out.push(normalize(e,data));
+   let mut v=normalize(e,data);v["history"]=json!(events.iter().filter(|old|old["EventID"].as_u64().is_some_and(|n|n<=id)).collect::<Vec<_>>());out.push(v);
   }
   out
  }
@@ -98,6 +98,7 @@ fn normalize(e:&Value,data:&Value)->Value{
   let mut m=MatchIdentity::default();let mut s=ApiStatus{manager:Manager{instance_id:"a".into()},lol:Lol{in_game:true,session_id:1,game_end_event_seen:false,reconnect_pending:false,game_time:Some(100.0)}};
   let a=m.observe(&s,None);s.manager.instance_id="b".into();s.lol.game_time=Some(101.0);assert_eq!(a,m.observe(&s,None));s.lol.game_time=Some(1.0);assert_ne!(a,m.observe(&s,None));
  }
+ #[test]fn final_event_keeps_previous_identity(){let mut m=MatchIdentity::default();let mut s=ApiStatus{manager:Manager{instance_id:"a".into()},lol:Lol{in_game:true,session_id:1,game_end_event_seen:false,reconnect_pending:false,game_time:Some(100.0)}};let id=m.observe(&s,None);s.lol.in_game=false;s.lol.game_end_event_seen=true;assert_eq!(m.observe(&s,None),id);assert_eq!(m.observe(&s,None),None);}
  #[test]fn baseline_and_dedupe(){
   let mut c=Cursor::default();let mut d=json!({"gameData":{"gameTime":10},"activePlayer":{"riotId":"me#x"},"events":{"Events":[{"EventID":1,"EventTime":9,"EventName":"ChampionKill"}]}});
   assert!(c.events("official","1",&d).is_empty());

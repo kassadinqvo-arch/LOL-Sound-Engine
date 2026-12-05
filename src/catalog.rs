@@ -56,7 +56,8 @@ pub struct Audio{
 pub struct Condition{pub field:String,pub operator:String,pub value:Value}
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Trigger{pub event:String,#[serde(default)]pub conditions:Vec<Condition>,#[serde(default)]pub all:Vec<Predicate>,#[serde(default)]pub any:Vec<Predicate>,#[serde(default)]pub not:Option<Box<Predicate>>,#[serde(default)]pub max_per_game:Option<u32>,#[serde(default)]pub delay:Option<Seconds>,#[serde(default)]pub cancel_on_events:Vec<String>,#[serde(default)]pub level6_grace:bool}
+pub struct Trigger{pub event:String,#[serde(default)]pub conditions:Vec<Condition>,#[serde(default)]pub all:Vec<Predicate>,#[serde(default)]pub any:Vec<Predicate>,#[serde(default)]pub not:Option<Box<Predicate>>,#[serde(default)]pub max_per_game:Option<u32>,#[serde(default)]pub delay:Option<Seconds>,#[serde(default)]pub cancel_on_events:Vec<String>,#[serde(default)]pub level6_grace:bool,#[serde(default)]pub windows:Vec<EventWindow>}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]pub struct EventWindow{pub event:String,pub within:Seconds,pub min_count:u32,#[serde(default)]pub max_count:Option<u32>}
 #[derive(Clone,Deserialize)]
 #[serde(untagged)]
 pub enum Predicate{Leaf(Condition),All(All),Any(Any),Not(Not)}
@@ -97,7 +98,7 @@ impl Catalog{
    if d.display_name.trim().is_empty()||!(1..=7).contains(&d.priority)||!(0.0..=100.0).contains(&d.audio.volume){return Err(format!("Invalid name, priority or volume: {id}"));}
    if matches!(d.audio.mode,Mode::Folder|Mode::Mixed)&&!d.audio.folder_path.as_deref().is_some_and(lexical){return Err(format!("Missing/invalid folder: {id}"));}
    if d.audio.file_paths.iter().any(|p|!lexical(p)||!valid_mp3(p)){return Err(format!("Invalid MP3 path: {id}"));}
-   if let Some(t)=&d.trigger{let mut count=t.conditions.len();if t.event.trim().is_empty()||count>256||t.conditions.iter().any(|c|!valid_condition(c))||!t.all.iter().chain(t.any.iter()).all(|p|valid_predicate(p,0,&mut count))||t.not.as_ref().is_some_and(|p|!valid_predicate(p,0,&mut count))||t.max_per_game.is_some_and(|n|n==0||n>10000)||t.delay.is_some_and(|n|n.0>300000)||t.cancel_on_events.len()>32||t.cancel_on_events.iter().any(|n|n.trim().is_empty()||n.len()>128)||(t.level6_grace&&d.channel!=Channel::Main){return Err(format!("Invalid trigger: {id}"));}}
+   if let Some(t)=&d.trigger{let mut count=t.conditions.len();if t.event.trim().is_empty()||count>256||t.conditions.iter().any(|c|!valid_condition(c))||!t.all.iter().chain(t.any.iter()).all(|p|valid_predicate(p,0,&mut count))||t.not.as_ref().is_some_and(|p|!valid_predicate(p,0,&mut count))||t.max_per_game.is_some_and(|n|n==0||n>10000)||t.delay.is_some_and(|n|n.0>300000)||t.windows.len()>32||t.windows.iter().any(|w|w.event.trim().is_empty()||w.event.len()>128||w.within.0==0||w.within.0>3600000||w.min_count>10000||w.max_count.is_some_and(|n|n<w.min_count||n>10000))||t.cancel_on_events.len()>32||t.cancel_on_events.iter().any(|n|n.trim().is_empty()||n.len()>128)||(t.level6_grace&&d.channel!=Channel::Main){return Err(format!("Invalid trigger: {id}"));}}
    if let Some(x)=&d.exception_duck{if d.channel!=Channel::Exception||!(0.0..=100.0).contains(&x.main_percent)||x.restore.0>30000{return Err(format!("Invalid exception duck: {id}"));}}
    if let Some(l)=&d.late_duck{if !(0.0..=100.0).contains(&l.target_percent)||l.fade.0>30000{return Err(format!("Invalid duck: {id}"));}}
   }
