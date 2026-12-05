@@ -256,9 +256,15 @@ function soundGroup(row){if(row.ui_group)return row.ui_group;if(row.channel==='e
 function grouped(rows,filter=''){const groups=new Map();for(const row of rows){const group=soundGroup(row);if(filter&&!JSON.stringify(row).toLowerCase().includes(filter)&&!group.toLowerCase().includes(filter))continue;if(!groups.has(group))groups.set(group,[]);groups.get(group).push(row);}const order=['擊殺事件','防禦塔／兵營／門牙','巴龍／遠古巨龍與野區物件','特殊戰況','其他 MAIN 事件','EXCEPTION 例外音效'];const rank=n=>order.includes(n)?order.indexOf(n):order.length;return [...groups].sort((a,b)=>rank(a[0])-rank(b[0]));}
 function failure(e){$('eventResult').textContent=String(e);}
 function makeRange(value,max=100){const n=el('input');n.type='range';n.min=0;n.max=max;n.value=value;n.step=1;return n;}
-function setGain(edit,value){volumeQueue=volumeQueue.then(async()=>{try{const d=await request('/api/volumes',{...edit,volume:Number(value)});volumes=d.volumes;syncUnifiedGains();}catch(e){failure(e);}});}
-function bindGain(range,out,edit,read){range.dataset.gain='1';range._read=read;range._out=out;out.title='雙擊輸入音量百分比';out.ondblclick=()=>{const n=prompt('音量 0–100%',range.value);if(n!==null&&n.trim()!==''&&Number.isFinite(Number(n))){range.value=Math.max(0,Math.min(100,Number(n)));out.textContent=range.value+'%';setGain(edit,range.value);}};range.oninput=()=>out.textContent=range.value+'%';range.onchange=()=>setGain(edit,range.value);}
-function syncUnifiedGains(){for(const n of document.querySelectorAll('[data-gain]')){if(document.activeElement===n||n.matches(':active'))continue;const v=n._read?.();if(v!=null){n.value=v;n._out.textContent=Math.round(v)+'%';}}}
+function setGain(edit,value,live=false){volumeQueue=volumeQueue.then(async()=>{try{const d=await request(live?'/api/volumes/live':'/api/volumes',{...edit,volume:Number(value)});volumes=d.volumes;syncUnifiedGains();}catch(e){failure(e);}});}
+function bindGain(range,out,edit,read){
+ range.dataset.gain='1';range._read=read;range._out=out;let timer=null;
+ out.title='雙擊輸入音量百分比';out.classList.add('gainNumber');
+ out.ondblclick=()=>{if(out.firstChild?.tagName==='INPUT')return;const n=el('input');n.type='number';n.min='0';n.max='100';n.step='1';n.value=range.value;n.style.width='54px';out.replaceChildren(n);n.focus();n.select();let done=false;const finish=(save)=>{if(done)return;done=true;if(save&&n.value.trim()!==''&&Number.isFinite(Number(n.value))){range.value=Math.max(0,Math.min(100,Number(n.value)));setGain(edit,range.value);}out.textContent=range.value+'%';};n.onkeydown=e=>{if(e.key==='Enter')finish(true);if(e.key==='Escape')finish(false);};n.onblur=()=>finish(true);};
+ range.oninput=()=>{out.textContent=range.value+'%';if(timer===null)timer=setTimeout(()=>{timer=null;setGain(edit,range.value,true);},100);};
+ range.onchange=()=>{clearTimeout(timer);timer=null;setGain(edit,range.value);};
+}
+function syncUnifiedGains(){for(const n of document.querySelectorAll('[data-gain]')){if(document.activeElement===n||n.matches(':active')||n._out?.contains(document.activeElement))continue;const v=n._read?.();if(v!=null){n.value=v;n._out.textContent=Math.round(v)+'%';}}}
 function detailGroup(name,rows,host,set){const d=el('details');d.className='unifiedGroup';d.open=set.has(name);d.append(el('summary',name+' · '+rows.length+' 個事件'));d.ontoggle=()=>{if(d.open)set.add(name);else set.delete(name);};host.append(d);return d;}
 function titleOf(e){return e.display_name+(e.priority?' · Level '+e.priority:'');}
 function renderUnified(){if(!unifiedModel)return;const host=$('unifiedCards'),res=$('unifiedResources');host.replaceChildren();res.replaceChildren();const filter=$('unifiedSearch').value.toLowerCase();$('manualNotice').textContent=unifiedModel.manual_v3?'V3 手動測試模式：自動遊戲事件尚未啟用。':'';

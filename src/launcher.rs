@@ -229,7 +229,7 @@ impl Launcher{
   else if self.child.is_none(){self.control_volumes=crate::volumes::Volumes::load(&self.volume_path());}
  }
  fn mixer_footer(&mut self,ui:&mut egui::Ui,p:Palette){
-  let mut command:Option<(&str,Value)>=None;let mut gain_edit=None;
+  let mut command:Option<(&str,Value)>=None;let mut gain_edit=None;let mut gain_live=None;
   let snap=&self.snapshot;let ready=self.ready;let volumes=&self.control_volumes;
   let collapsed_id=egui::Id::new("mixer.collapsed");
   let mut collapsed=ui.data_mut(|d|d.get_temp::<bool>(collapsed_id)).unwrap_or(false);
@@ -277,7 +277,7 @@ impl Launcher{
       ui.horizontal(|ui|{let width=(ui.available_width()-58.).max(35.);let resp=ui.push_id("volume",|ui|visible_slider(ui,cp,&mut v,100.,ready||self.child.is_none(),width)).inner;
        let mut numeric=v;let number=ui.add_enabled(ready||self.child.is_none(),egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%"));
        if number.changed(){v=numeric;gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
-       if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(vol_id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(vol_id));gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
+       if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(vol_id,v));if live_due(ui,vol_id){gain_live=Some(json!({"scope":"track","channel":ch,"volume":v}));}}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(vol_id));gain_edit=Some(json!({"scope":"track","channel":ch,"volume":v}));}
       });
       let gain=if let Some(v)=preview{v["gain"].as_f64()}else if bg{snap["gain"].as_f64()}else{deck.and_then(|d|d["gain"].as_f64())}.unwrap_or(0.);
       muted(ui,p,format!("有效音量 {:.1}%",gain*100.));
@@ -285,13 +285,14 @@ impl Launcher{
     });
    }
   });}
-  ui.horizontal(|ui|{ui.label("MASTER");let id=egui::Id::new("mixer.master.volume");let mut v=ui.data_mut(|d|d.get_temp::<f64>(id)).unwrap_or(self.control_volumes.master);let width=(ui.available_width()-65.).min(400.);let resp=ui.push_id("master_volume",|ui|visible_slider(ui,p,&mut v,100.,self.ready||self.child.is_none(),width)).inner;let mut numeric=v;if ui.add_enabled(self.ready||self.child.is_none(),egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%")).changed(){gain_edit=Some(json!({"scope":"master","volume":numeric}));}if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(id,v));}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(id));gain_edit=Some(json!({"scope":"master","volume":v}));}});
+  ui.horizontal(|ui|{ui.label("MASTER");let id=egui::Id::new("mixer.master.volume");let mut v=ui.data_mut(|d|d.get_temp::<f64>(id)).unwrap_or(self.control_volumes.master);let width=(ui.available_width()-65.).min(400.);let resp=ui.push_id("master_volume",|ui|visible_slider(ui,p,&mut v,100.,self.ready||self.child.is_none(),width)).inner;let mut numeric=v;if ui.add_enabled(self.ready||self.child.is_none(),egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%")).changed(){gain_edit=Some(json!({"scope":"master","volume":numeric}));}if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(id,v));if live_due(ui,id){gain_live=Some(json!({"scope":"master","volume":v}));}}if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){ui.data_mut(|d|d.remove::<f64>(id));gain_edit=Some(json!({"scope":"master","volume":v}));}});
   if let Some((route,v))=command{self.status=self.api(route,Some(&v)).map(|_|"播放控制已送出".into()).unwrap_or_else(|e|e);}
-  if let Some(v)=gain_edit{self.status=self.apply_gain(v).map(|_|"音量已保存".into()).unwrap_or_else(|e|e);}
+  if let Some(v)=gain_edit{self.status=self.apply_gain(v).map(|_|"音量已保存".into()).unwrap_or_else(|e|e);}else if let Some(v)=gain_live{if let Err(e)=self.apply_gain_mode(v,false){self.status=e;}}
  }
- fn apply_gain(&mut self,v:Value)->Result<(),String>{
-  if self.ready{let result=self.api("/api/volumes",Some(&v))?;self.control_volumes=serde_json::from_value(result["volumes"].clone()).map_err(|e|e.to_string())?;}
-  else if self.child.is_none(){let path=self.volume_path();let mut volumes=crate::volumes::Volumes::load(&path);volumes.apply(serde_json::from_value(v).map_err(|e|e.to_string())?).map_err(str::to_owned)?;if let Some(parent)=path.parent(){std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}crate::background::save_state(&volumes,&path).map_err(|e|e.to_string())?;self.control_volumes=volumes;}
+ fn apply_gain(&mut self,v:Value)->Result<(),String>{self.apply_gain_mode(v,true)}
+ fn apply_gain_mode(&mut self,v:Value,persist:bool)->Result<(),String>{
+  if self.ready{let result=self.api(if persist{"/api/volumes"}else{"/api/volumes/live"},Some(&v))?;self.control_volumes=serde_json::from_value(result["volumes"].clone()).map_err(|e|e.to_string())?;}
+  else if self.child.is_none(){let path=self.volume_path();let mut volumes=if persist{crate::volumes::Volumes::load(&path)}else{self.control_volumes.clone()};volumes.apply(serde_json::from_value(v).map_err(|e|e.to_string())?).map_err(str::to_owned)?;if persist{if let Some(parent)=path.parent(){std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}crate::background::save_state(&volumes,&path).map_err(|e|e.to_string())?;}self.control_volumes=volumes;}
   else{return Err("引擎尚未就緒".into());}
   self.master=Some(self.control_volumes.master);
   if let Some(preview)=&self.preview{preview.sink.set_volume(self.control_volumes.gain(preview.channel,&preview.id,Some(&preview.key)) as f32);}Ok(())
@@ -304,21 +305,7 @@ impl Launcher{
  }
  fn control_action(&mut self,action:ControlAction)->Result<(),String>{
   match action{
-   ControlAction::Volume{id,key,volume}=>{
-    if self.ready{
-     let v=self.api("/api/volumes",Some(&json!({"scope":"file","name":id,"file":key,"volume":volume})))?;
-     self.control_volumes=serde_json::from_value(v["volumes"].clone()).map_err(|e|e.to_string())?;
-    }else{
-     if self.child.is_some(){return Err("請等待引擎就緒或停止引擎".into());}
-     let path=self.volume_path();
-     let mut v=crate::volumes::Volumes::load(&path);
-     v.apply(crate::volumes::Edit::File{name:id.clone(),file:key.clone(),volume}).map_err(str::to_owned)?;
-     if let Some(dir)=path.parent(){std::fs::create_dir_all(dir).map_err(|e|e.to_string())?;}
-     crate::background::save_state(&v,&path).map_err(|e|e.to_string())?;
-     self.control_volumes=v;
-    }
-    if let Some(p)=&self.preview{if p.id==id&&p.key==key{p.sink.set_volume(self.control_volumes.gain(p.channel,&id,Some(&key)) as f32);}}
-   },
+   ControlAction::Volume{id,key,volume,live}=>{self.apply_gain_mode(json!({"scope":"file","name":id,"file":key,"volume":volume}),!live)?;},
    ControlAction::Preview{id,key,file,channel}=>{
     self.preview=None;
     let file=PathBuf::from(file);if !file.is_file()||!crate::catalog::valid_mp3(&file){return Err("MP3 不存在".into());}
@@ -759,7 +746,7 @@ impl eframe::App for Launcher{
 
 
 struct LocalPreview{sink:rodio::Sink,_stream:rodio::OutputStream,id:String,key:String,channel:crate::events::Channel}
-enum ControlAction{Volume{id:String,key:String,volume:f64},Preview{id:String,key:String,file:String,channel:crate::events::Channel},StreamPreview{id:String,key:String,target:String},StreamStop{target:String},Stop}
+enum ControlAction{Volume{id:String,key:String,volume:f64,live:bool},Preview{id:String,key:String,file:String,channel:crate::events::Channel},StreamPreview{id:String,key:String,target:String},StreamStop{target:String},Stop}
 fn sound_group(row:&Value)->String{
  if let Some(s)=row["ui_group"].as_str().filter(|s|!s.trim().is_empty()){return s.into();}
  if row["channel"]=="exception"{return "EXCEPTION 例外音效".into();}
@@ -794,6 +781,7 @@ fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::pa
  for (group,rows) in group_rows(rows,filter){
   let count=rows.len();
   p.surface(p.card,12).show(ui,|ui|{
+   ui.set_min_width(ui.available_width());
    egui::CollapsingHeader::new(format!("{group}   ·   {count} 個事件")).id_salt(("sound_controls",&group)).default_open(group=="擊殺事件"||!filter.is_empty()).show(ui,|ui|{
     for row in rows{
      let id=string(&row["id"]);ui.push_id(&id,|ui|{
@@ -810,24 +798,25 @@ fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::pa
         ui.push_id((&pool["id"].to_string(),&path),|ui|{
          egui::Frame::new().inner_margin(egui::Margin::symmetric(4,5)).show(ui,|ui|{
           ui.horizontal_wrapped(|ui|{
-           ui.allocate_ui_with_layout(egui::vec2(220.,28.),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.add(egui::Label::new(egui::RichText::new(filename).size(13.)).truncate()).on_hover_text(&path);});
+           let name_width=(ui.available_width()*0.32).clamp(125.,260.);
+           ui.allocate_ui_with_layout(egui::vec2(name_width,22.),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.set_min_width(name_width);ui.add(egui::Label::new(egui::RichText::new(filename).size(13.)).truncate()).on_hover_text(&path);});
            let slider_id=egui::Id::new(("file.volume",&id,&pool["id"].to_string(),&path));
            let mut volume=ui.data_mut(|d|d.get_temp::<f64>(slider_id)).unwrap_or(stored);
            let active=editable&&key.is_some()&&file["exists"]==true;
            let resp=ui.push_id("file_gain",|ui|visible_slider(ui,p,&mut volume,100.,active,150.)).inner;
            let mut numeric=volume;let number=ui.add_enabled(active,egui::DragValue::new(&mut numeric).range(0.0..=100.0).fixed_decimals(0).suffix("%"));
-           if number.changed(){if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume:numeric});}}
-           if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(slider_id,volume));}
+           if number.changed(){if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume:numeric,live:false});}}
+           if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(slider_id,volume));if live_due(ui,slider_id){if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume,live:true});}}}
            if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){
             ui.data_mut(|d|d.remove::<f64>(slider_id));
-            if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume});}
+            if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume,live:false});}
            }
            let is_playing=key.as_deref().is_some_and(|k|playing==Some((id.as_str(),k)));
            for target in ["obs","windows"]{
             let stream_playing=key.as_ref().is_some_and(|k|snapshot[format!("preview_{target}")]["event"]==id&&snapshot[format!("preview_{target}")]["file"]==*k);
             let local=target=="windows"&&!ready;
             let label=if target=="obs"{if stream_playing{"停止 OBS"}else{"串流試聽"}}else if stream_playing||local&&is_playing{"停止音訊"}else{"音訊試聽"};
-            if ui.add_enabled(active&&(ready||local),egui::Button::new(label)).clicked(){
+            if ui.add_enabled(active&&(ready||local),egui::Button::new(label).min_size(egui::vec2(82.,24.))).clicked(){
              if stream_playing{action=Some(ControlAction::StreamStop{target:target.into()});}
              else if local&&is_playing{action=Some(ControlAction::Stop);}
              else if let Some(key)=key.as_ref(){action=Some(if local{ControlAction::Preview{id:id.clone(),key:key.clone(),file:path.clone(),channel}}else{ControlAction::StreamPreview{id:id.clone(),key:key.clone(),target:target.into()}});}
@@ -881,6 +870,10 @@ fn v3_resources(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,editable:bool)
  edit
 }
 
+fn live_due(ui:&mut egui::Ui,id:egui::Id)->bool{
+ let stamp=id.with("live_throttle");let now=Instant::now();
+ ui.data_mut(|d|{if d.get_temp::<Instant>(stamp).is_none_or(|at|now.saturating_duration_since(at)>=Duration::from_millis(100)){d.insert_temp(stamp,now);true}else{false}})
+}
 fn visible_slider(ui:&mut egui::Ui,p:Palette,value:&mut f64,max:f64,enabled:bool,width:f32)->egui::Response{
  let (r,mut response)=ui.allocate_exact_size(egui::vec2(width.max(35.),18.),if enabled{egui::Sense::click_and_drag()}else{egui::Sense::hover()});
  let x0=r.left()+7.;let x1=r.right()-7.;let y=r.center().y;
