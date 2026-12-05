@@ -78,7 +78,8 @@ pub struct Definition{
 }
 #[derive(Default,Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct Catalog{pub events:BTreeMap<String,Definition>}
+pub struct Catalog{pub events:BTreeMap<String,Definition>,#[serde(default)]pub decisions:BTreeMap<String,Decision>}
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]pub struct Decision{pub at:Seconds,pub ready:Vec<Condition>,pub conditions:BTreeMap<String,Condition>}
 fn lexical(p:&Path)->bool{!p.as_os_str().is_empty()&&!p.components().any(|c|matches!(c,Component::ParentDir))&&(!p.has_root()||p.is_absolute())}
 pub fn valid_mp3(p:&Path)->bool{p.extension().and_then(|x|x.to_str()).is_some_and(|x|x.eq_ignore_ascii_case("mp3"))}
 pub fn selected_path(root:&Path,path:&Path)->Option<PathBuf>{
@@ -95,7 +96,8 @@ fn valid_predicate(p:&Predicate,depth:usize,count:&mut usize)->bool{
 impl Catalog{
  pub fn parse(text:&str)->Result<Self,String>{
   let v:Self=serde_json::from_value(parse_jsonc(text)?).map_err(|e|e.to_string())?;
-  if v.events.len()>512{return Err("Too many events".into());}
+  if v.events.len()>512||v.decisions.len()>128{return Err("Too many rules".into());}
+  for (id,d) in &v.decisions{if id.is_empty()||id.len()>128||!id.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_')||d.ready.is_empty()||d.conditions.is_empty()||d.ready.len()+d.conditions.len()>256||d.ready.iter().chain(d.conditions.values()).any(|c|!valid_condition(c)||c.operator=="contains"||!c.value.as_f64().is_some_and(f64::is_finite)){return Err(format!("Invalid decision: {id}"));}}
   for (id,d) in &v.events{
    if id.is_empty()||id.len()>128||!id.bytes().all(|c|c.is_ascii_uppercase()||c.is_ascii_digit()||c==b'_'){return Err(format!("Invalid event ID: {id}"));}
    if d.display_name.trim().is_empty()||!(1..=7).contains(&d.priority)||!(0.0..=100.0).contains(&d.audio.volume){return Err(format!("Invalid name, priority or volume: {id}"));}

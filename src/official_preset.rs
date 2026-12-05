@@ -5,11 +5,12 @@ pub const TEMPLATE:&str=include_str!("../Events.official.example.jsonc");
 pub fn active_path(root:&Path,cfg:&Value)->PathBuf{
  let custom=root.join("Events.jsonc");
  let official=cfg["launcher"]["rules_mode"].as_str().map(|s|s=="official").unwrap_or_else(||!custom.exists()||fs::read_to_string(&custom).ok().and_then(|s|crate::catalog::Catalog::parse(&s).ok()).is_some_and(|c|c.events.is_empty()));
- if official{root.join("Events.official.jsonc")}else{custom}
+ if official{root.join("Events.official.jsonc")}else{cfg["launcher"]["custom_rules_path"].as_str().filter(|s|!s.is_empty()).map(PathBuf::from).map(|p|if p.is_absolute(){p}else{root.join(p)}).unwrap_or(custom)}
 }
 pub fn ensure(path:&Path)->Result<(),String>{
  if path.exists(){return Ok(());}
- let raw=if path.file_name().and_then(|s|s.to_str())==Some("Events.official.jsonc"){TEMPLATE}else{include_str!("../Events.template.jsonc")};
+ if path.file_name().and_then(|s|s.to_str())!=Some("Events.official.jsonc"){return Err(format!("找不到自訂規則：{}；請選擇原始檔案，不會建立副本。",path.display()));}
+ let raw=TEMPLATE;
  let mut f=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|e|e.to_string())?;
  f.write_all(raw.as_bytes()).map_err(|e|e.to_string())
 }
@@ -43,7 +44,7 @@ pub fn add_discovered(path:&Path,root:&Path,name:&str)->Result<String,String>{
 #[cfg(test)]mod tests{use super::*;#[test]fn template_and_discovery(){let c=crate::catalog::Catalog::parse(TEMPLATE).unwrap();assert!(c.events.len()>44);let known=c.events.values().filter_map(|d|d.trigger.as_ref().map(|t|t.event.clone())).collect();let mut found=Discovery::new();let data=json!({"events":{"Events":[{"EventName":"GameStart"},{"EventName":"NewRiotEvent","PrivateValue":"do not persist"}]}});assert!(discover(&mut found,&data,&known));assert!(!found.contains_key("GameStart"));assert_eq!(found["NewRiotEvent"]["PrivateValue"],"string");assert!(!discover(&mut found,&data,&known));}}
 
 pub fn document(path:&Path)->Result<Value,String>{
- let raw=if path.exists(){fs::read_to_string(path).map_err(|e|e.to_string())?}else if path.file_name().and_then(|s|s.to_str())==Some("Events.official.jsonc"){TEMPLATE.to_owned()}else{include_str!("../Events.template.jsonc").to_owned()};
+ let raw=if path.exists(){fs::read_to_string(path).map_err(|e|e.to_string())?}else if path.file_name().and_then(|s|s.to_str())==Some("Events.official.jsonc"){TEMPLATE.to_owned()}else{return Err(format!("找不到自訂規則：{}",path.display()));};
  crate::catalog::Catalog::parse(&raw)?;
  Ok(json!({"text":raw,"parsed":crate::catalog::parse_jsonc(&raw)?,"error":null}))
 }

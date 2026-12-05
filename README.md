@@ -24,3 +24,6 @@ Windows x64 可攜式 Rust 音效引擎。這是正式版候選核心，不包�
 CI 編譯、功能測試、封裝及掃描通過後產生 Windows ZIP。實機 Tray、影片編解碼、WASAPI 故障恢復、OBS 同步與完整 Kill Sound 對局規則仍須驗收。背景影片支援取決於 Windows 解碼器與硬體；沒有固定檔案大小或圖層數限制。
 
 Independent community project, not affiliated with Riot Games or OBS Studio. Keep personal media and credentials local. See SECURITY.md.
+
+## Single shared custom rule file
+Stop the engine, choose the original JSONC in 音效資源 (or use the API Manager sibling button). The absolute path is saved in Settings.jsonc, no import copy. External rules are not bundled into local settings backups. Missing custom file fails rather than creating a replacement. `decisions` supports numeric readiness/conditions and a one-time snapshot after `at` (seconds); raw-data derived metrics are calculated from allgamedata for both input adapters. A resolved decision emits `Decision` with `decision.id`, `decision.result` and `decision.conditions`; it only plays when an `events` rule matches it. Existing official profiles are unaffected. Full private event migration is still pending.

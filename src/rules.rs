@@ -7,7 +7,7 @@ fn field<'a>(v:&'a Value,name:&str)->Option<&'a Value>{
  name.split('.').try_fold(v,|v,key|v.get(key)).filter(|v|!v.is_null())
 }
 fn num(v:&Value)->Option<f64>{v.as_f64().or_else(||v.as_str()?.strip_suffix('s')?.parse::<f64>().ok()).filter(|n|n.is_finite())}
-fn evaluate(c:&Condition,v:&Value)->Option<bool>{
+pub(crate) fn evaluate(c:&Condition,v:&Value)->Option<bool>{
  let actual=field(v,&c.field)?;
  match c.operator.as_str(){
  "equals"|"=="=>Some(actual==&c.value||num(actual).zip(num(&c.value)).is_some_and(|(a,b)|a==b)),

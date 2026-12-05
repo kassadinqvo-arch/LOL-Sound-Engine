@@ -6,6 +6,7 @@ mod lifecycle;
 mod catalog;
 mod event_store;
 mod official_preset;
+mod decisions;
 mod game_source;
 mod rules;
 mod volumes;
@@ -227,7 +228,7 @@ async fn run_inputs(app: Arc<App>) {
     let client=reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_secs(1)).build().expect("HTTP client");
     let url=format!("http://127.0.0.1:{}/api/status",app.config.server.api_manager_port);
     let mut reader=None;let mut reader_cert=None;let mut identity=game_source::MatchIdentity::default();let mut last_ok=Instant::now();
-    let mut cursor=game_source::Cursor::default();
+    let mut cursor=game_source::Cursor::default();let mut decisions=decisions::Decisions::default();
     let discovery_path=app.config.paths.shuffle_state.parent().unwrap_or(std::path::Path::new(".")).join("DiscoveredEvents.json");
     let mut discovered=official_preset::read_discoveries(&discovery_path);
     let mut discovery_catalog:Option<std::sync::Arc<Catalog>>=None;let mut known=std::collections::HashSet::new();
@@ -257,7 +258,7 @@ async fn run_inputs(app: Arc<App>) {
         let mut triggers=Vec::new();let mut shared_session=None;
         let ending=status.as_ref().is_some_and(|s|s.lol.game_end_event_seen);
         if source.is_some(){if let Some(s)=&status{last_ok=Instant::now();shared_session=identity.observe(s,data.as_ref());}else if last_ok.elapsed()>Duration::from_secs(30){identity.expire();}
-        if let (Some(id),Some(d),Some(name))=(&shared_session,&data,source_name){for event in cursor.events(name,id,d){triggers.push((id.clone(),event));}}}
+        if let (Some(id),Some(d),Some(name))=(&shared_session,&data,source_name){for event in cursor.events(name,id,d){triggers.push((id.clone(),event));}if !ending{let c={app.event_store.lock().await.as_mut().map(|s|s.refresh())};if let Some(c)=c{for event in decisions.observe(&c,d,id){triggers.push((id.clone(),event));}}}}}
         
         let mut rt=app.runtime.lock().await;
         let old=serde_json::to_string(&rt.snap).ok();

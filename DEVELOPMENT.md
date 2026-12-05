@@ -149,3 +149,5 @@ RC1 follow-up: template shipped alongside example (never overwrite Events.jsonc)
 
 ## Official starter profile
 66 declarative official starter entries (16 raw event types plus conditional variants). Fresh installs default to Events.official.jsonc; existing nonempty custom Events.jsonc remains selected. Separate explicit rule profile selector, folder generation while stopped, unknown event field-name/type discovery, and add-to-selected-profile action. No third-party API Manager trigger dependence. Known raw names based on Riot Live Client Data docs and observed eventdata; some event/structure identifiers vary by mode and patch, so general raw fallback is retained. No raw discovered player values persisted. Advanced personal parity remains pending.
+
+Shared-rule reference and decision schema: absolute custom file selection, no copying, API Manager sibling shortcut, missing custom file error. Generic per-session numeric snapshot evaluator emits Decision on first complete sample, true or false; same field/operator schema for Python companion. Poll sampling may differ; validate live parity before using personal profile. No user files published.
