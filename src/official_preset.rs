@@ -2,10 +2,39 @@
 use serde_json::{Value,json};
 use std::{path::{Path,PathBuf},collections::BTreeMap,fs,io::Write};
 pub const TEMPLATE:&str=include_str!("../Events.official.example.jsonc");
+fn resolve(root:&Path,v:&Value)->Option<PathBuf>{let p=PathBuf::from(v.as_str()?.trim());if p.as_os_str().is_empty(){return None;}Some(if p.is_absolute(){p}else{root.join(p)})}
+pub fn is_official(root:&Path,cfg:&Value)->bool{
+ if let Some(mode)=cfg["launcher"]["rules_mode"].as_str(){return mode=="official";}
+ if let Some(p)=resolve(root,&cfg["paths"]["events_file"]){return p==root.join("Events.official.jsonc");}
+ if resolve(root,&cfg["launcher"]["custom_rules_path"]).is_some(){return false;}
+ let legacy=root.join("Events.jsonc");
+ !legacy.exists()||fs::read_to_string(&legacy).ok().and_then(|s|crate::catalog::Catalog::parse(&s).ok()).is_some_and(|c|c.events.is_empty()&&c.decisions.is_empty())
+}
+pub fn custom_path(root:&Path,cfg:&Value)->Option<PathBuf>{
+ let official=root.join("Events.official.jsonc");
+ // When custom is active, paths.events_file is the actual engine path, including
+ // edits made directly in Settings.jsonc. The remembered path is only for switching back.
+ let configured=resolve(root,&cfg["paths"]["events_file"]).filter(|p|p!=&official);
+ let remembered=resolve(root,&cfg["launcher"]["custom_rules_path"]);
+ configured.or(remembered).or_else(||{let p=root.join("Events.jsonc");p.is_file().then_some(p)})
+}
 pub fn active_path(root:&Path,cfg:&Value)->PathBuf{
- let custom=root.join("Events.jsonc");
- let official=cfg["launcher"]["rules_mode"].as_str().map(|s|s=="official").unwrap_or_else(||!custom.exists()||fs::read_to_string(&custom).ok().and_then(|s|crate::catalog::Catalog::parse(&s).ok()).is_some_and(|c|c.events.is_empty()));
- if official{root.join("Events.official.jsonc")}else{cfg["launcher"]["custom_rules_path"].as_str().filter(|s|!s.is_empty()).map(PathBuf::from).map(|p|if p.is_absolute(){p}else{root.join(p)}).unwrap_or(custom)}
+ if is_official(root,cfg){root.join("Events.official.jsonc")}else{custom_path(root,cfg).unwrap_or_default()}
+}
+pub fn select_mode(root:&Path,cfg:&mut Value,official:bool){
+ let custom=custom_path(root,cfg);
+ if let Some(p)=&custom{cfg["launcher"]["custom_rules_path"]=json!(p);}
+ cfg["launcher"]["rules_mode"]=json!(if official{"official"}else{"custom"});
+ cfg["paths"]["events_file"]=if official{json!(root.join("Events.official.jsonc"))}else{custom.map_or(Value::Null,|p|json!(p))};
+}
+pub fn sync_path(root:&Path,cfg:&mut Value){
+ let official=is_official(root,cfg);
+ select_mode(root,cfg,official);
+}
+pub fn ensure_selected(root:&Path,cfg:&Value)->Result<PathBuf,String>{
+ let path=active_path(root,cfg);
+ if is_official(root,cfg){ensure(&path)?;}else if !path.is_file(){return Err(if path.as_os_str().is_empty(){"請先選擇自訂 Events.jsonc 原始檔案".into()}else{format!("找不到自訂規則：{}；不會建立替代檔案。",path.display())});}
+ Ok(path)
 }
 pub fn ensure(path:&Path)->Result<(),String>{
  if path.exists(){return Ok(());}
@@ -55,3 +84,9 @@ pub fn create_folders(path:&Path,root:&Path)->Result<Vec<String>,String>{
 #[cfg(test)]mod add_tests{use super::*;#[test]fn new_rule_preserves_existing_document(){let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&dir).unwrap();let path=dir.join("Events.official.jsonc");let root=dir.join("audio");ensure(&path).unwrap();let raw=fs::read_to_string(&path).unwrap();let n=crate::catalog::Catalog::parse(&raw).unwrap().events.len();assert_eq!(add_discovered(&path,&root,"NewRiotEvent").unwrap(),"OFFICIAL_NEWRIOTEVENT");let updated=fs::read_to_string(&path).unwrap();assert!(updated.contains("官方事件基礎範本"));assert_eq!(crate::catalog::Catalog::parse(&updated).unwrap().events.len(),n+1);assert!(root.join("官方事件/新發現/NewRiotEvent").is_dir());assert!(add_discovered(&path,&root,"NewRiotEvent").is_err());fs::remove_dir_all(dir).unwrap();}}
 
 #[cfg(test)]mod reference_tests{use super::*;#[test]fn external_rule_is_referenced_and_not_recreated(){let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let app=dir.join("engine");let manager=dir.join("manager");fs::create_dir_all(&app).unwrap();fs::create_dir_all(&manager).unwrap();let shared=manager.join("Events.jsonc");let cfg=json!({"launcher":{"rules_mode":"custom","custom_rules_path":shared}});assert_eq!(active_path(&app,&cfg),shared);assert!(ensure(&shared).is_err());assert!(!shared.exists());fs::write(&shared,"{\"events\":{}}").unwrap();assert!(ensure(&shared).is_ok());assert!(!app.join("Events.jsonc").exists());let official=json!({"launcher":{"rules_mode":"official","custom_rules_path":shared}});assert_eq!(active_path(&app,&official),app.join("Events.official.jsonc"));fs::remove_dir_all(dir).unwrap();}}
+
+#[cfg(test)]mod path_selection_tests{use super::*;
+ #[test]fn configured_path_wins_and_survives_switch(){let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let a=root.join("manager").join("Events.jsonc");let b=root.join("other").join("rules.jsonc");let mut cfg=json!({"paths":{"events_file":a}});assert!(!is_official(&root,&cfg));assert_eq!(active_path(&root,&cfg),a);sync_path(&root,&mut cfg);assert_eq!(cfg["launcher"]["custom_rules_path"],json!(a));cfg["paths"]["events_file"]=json!(b);assert_eq!(active_path(&root,&cfg),b);select_mode(&root,&mut cfg,true);assert_eq!(active_path(&root,&cfg),root.join("Events.official.jsonc"));select_mode(&root,&mut cfg,false);assert_eq!(active_path(&root,&cfg),b);assert_eq!(cfg["paths"]["events_file"],json!(b));assert!(ensure_selected(&root,&cfg).is_err());assert!(!root.exists());}
+ #[test]fn missing_custom_has_no_default(){let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let mut cfg=json!({"launcher":{"rules_mode":"custom"},"paths":{"events_file":null}});sync_path(&root,&mut cfg);assert!(active_path(&root,&cfg).as_os_str().is_empty());assert!(ensure_selected(&root,&cfg).is_err());assert_eq!(cfg["paths"]["events_file"],Value::Null);assert!(!root.exists());}
+ #[test]fn custom_with_official_filename_is_not_created(){let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());let p=root.join("external").join("Events.official.jsonc");let cfg=json!({"launcher":{"rules_mode":"custom"},"paths":{"events_file":p}});assert!(ensure_selected(&root,&cfg).is_err());assert!(!root.exists());}
+}

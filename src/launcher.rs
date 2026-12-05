@@ -225,7 +225,7 @@ impl Launcher{
  fn pick_assets(&mut self,folder:bool)->Result<(),String>{
   let path=crate::official_preset::active_path(&self.root,&self.cfg);
   if !self.ready&&self.child.is_some(){return Err("請等待引擎就緒".into());}
-  let doc=if self.ready{self.api("/api/preview/event-document",None)?}else{crate::official_preset::ensure(&path)?;crate::official_preset::document(&path)?};if doc["error"].is_string(){return Err("請先修復 Events.jsonc".into());}
+  let doc=if self.ready{self.api("/api/preview/event-document",None)?}else{crate::official_preset::ensure_selected(&self.root,&self.cfg)?;crate::official_preset::document(&path)?};if doc["error"].is_string(){return Err("請先修復 Events.jsonc".into());}
   let root=PathBuf::from(string(&self.cfg["paths"]["event_root"])).canonicalize().map_err(|e|e.to_string())?;
   let mut audio=doc["parsed"]["events"][&self.asset_id]["audio"].clone();if !audio.is_object(){return Err("請先選擇事件".into());}
   let relative=|p:PathBuf|->Result<String,String>{let p=p.canonicalize().map_err(|e|e.to_string())?;Ok(if let Ok(rel)=p.strip_prefix(&root){if rel.as_os_str().is_empty(){".".into()}else{rel.to_string_lossy().replace('\\',"/")}}else{p.to_string_lossy().into_owned()})};
@@ -289,7 +289,7 @@ impl Launcher{
   self.cfg["launcher"]["style"]=json!(self.preset.key());
   self.cfg["launcher"]["custom_title"]=json!(self.custom_title);
   self.cfg["launcher"]["close_to_tray"]=json!(self.close_to_tray);
-  let path=crate::official_preset::active_path(&self.root,&self.cfg);self.cfg["paths"]["events_file"]=json!(path);
+  crate::official_preset::sync_path(&self.root,&mut self.cfg);
   crate::jsonc_edit::save_settings(&self.path,&self.cfg)
  }
  fn reset_stopped(&mut self){
@@ -303,8 +303,8 @@ impl Launcher{
   let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if !root.is_absolute(){return Err("請選擇音效總目錄".into());}
   let port=self.port();if port<1024||port==8787||port==2999{return Err("請選擇未保留的 Port".into());}
   let probe=std::net::TcpListener::bind(("127.0.0.1",port))?;drop(probe);
-  let event_file=crate::official_preset::active_path(&self.root,&self.cfg);
-  crate::official_preset::ensure(&event_file)?;
+  let event_file=crate::official_preset::ensure_selected(&self.root,&self.cfg)?;
+  crate::official_preset::sync_path(&self.root,&mut self.cfg);
   let catalog=crate::catalog::Catalog::load(&event_file)?;catalog.create_folders(&root)?;
   self.cfg["paths"]["events_file"]=json!(event_file);
   let default=string(&self.cfg["paths"]["bgm_default"]);
@@ -459,7 +459,7 @@ impl eframe::App for Launcher{
        if ui.button("開啟音效總目錄").clicked(){let path=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if path.is_dir(){let _=Command::new("explorer.exe").arg(path).spawn();}}
       });
       section(ui,p,"事件規則檔","直接引用原始 JSONC；不複製檔案。停止引擎後可選擇其他規則。",|ui|{
-       let active=crate::official_preset::active_path(&self.root,&self.cfg);muted(ui,p,active.display().to_string());
+       let active=crate::official_preset::active_path(&self.root,&self.cfg);muted(ui,p,if active.as_os_str().is_empty(){"尚未選擇自訂規則檔".into()}else{active.display().to_string()});
        if ui.add_enabled(!running,egui::Button::new("選擇自訂 Events.jsonc（直接引用）")).clicked(){
         if let Some(source)=rfd::FileDialog::new().add_filter("JSONC",&["jsonc","json"]).pick_file(){
          self.status=match self.select_rule_file(&source){Ok(n)=>format!("已引用原始規則（{n} 個音效事件）"),Err(e)=>e};
@@ -470,7 +470,7 @@ impl eframe::App for Launcher{
         self.status=match manager.parent().map(|p|p.join("Events.jsonc")){Some(path)=>match self.select_rule_file(&path){Ok(n)=>format!("已引用 API Manager 共用規則（{n} 個音效事件）"),Err(e)=>e},None=>"請先選擇 API Manager".into()};
        }
        if ui.button("開啟規則目錄").clicked(){if let Some(dir)=active.parent(){let _=Command::new("explorer.exe").arg(dir).spawn();}}
-       if ui.add_enabled(!running,egui::Button::new("建立所有事件音效資料夾")).clicked(){self.status=match crate::official_preset::create_folders(&active,&PathBuf::from(string(&self.cfg["paths"]["event_root"]))){Ok(ids)=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e};}
+       if ui.add_enabled(!running,egui::Button::new("建立所有事件音效資料夾")).clicked(){self.status=match crate::official_preset::ensure_selected(&self.root,&self.cfg).and_then(|p|crate::official_preset::create_folders(&p,&PathBuf::from(string(&self.cfg["paths"]["event_root"])))){Ok(ids)=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e};}
       });
       section(ui,p,"背景音樂資料夾","可獨立指定七種 BGM 路徑，留空使用音效總目錄下的預設資料夾。",|ui|{
        let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));ui.add_enabled_ui(!running,|ui|{
@@ -517,15 +517,17 @@ impl eframe::App for Launcher{
        if running{if primary(ui,p,"即時套用來源",true).clicked(){self.status=match self.api("/api/source",Some(&json!({"mode":mode,"fallback_official":fallback}))){Ok(_)=>"來源已套用".into(),Err(e)=>e};}if ui.button("重新讀取引擎設定").clicked(){self.sync_live();}}
       });
       section(ui,p,"事件規則範本","API 來源與音效規則分開；官方模式不用另外匯入 JSON。",|ui|{
-       let active=crate::official_preset::active_path(&self.root,&self.cfg);
-       let mut mode=if active.file_name().and_then(|s|s.to_str())==Some("Events.official.jsonc"){"official".to_owned()}else{"custom".to_owned()};
-       ui.add_enabled_ui(!running,|ui|{ui.radio_value(&mut mode,"official".into(),"官方基礎事件範本");ui.radio_value(&mut mode,"custom".into(),"自訂 Events.jsonc");});
-       self.cfg["launcher"]["rules_mode"]=json!(mode);
+       let was_official=crate::official_preset::is_official(&self.root,&self.cfg);let mut official=was_official;
+       ui.add_enabled_ui(!running,|ui|{ui.radio_value(&mut official,true,"官方基礎事件範本");ui.radio_value(&mut official,false,"自訂 Events.jsonc");});
+       if official!=was_official{crate::official_preset::select_mode(&self.root,&mut self.cfg,official);self.asset_doc=None;self.next_assets=Instant::now();self.status=match self.save_ui(){Ok(())=>"規則來源已保存".into(),Err(e)=>e};}
+       let mode=if official{"official"}else{"custom"};
+       let path=crate::official_preset::active_path(&self.root,&self.cfg);muted(ui,p,if path.as_os_str().is_empty(){"尚未選擇自訂規則檔".into()}else{path.display().to_string()});
+       if ui.add_enabled(!running,egui::Button::new("選擇原始 JSONC 檔案")).clicked(){if let Some(path)=rfd::FileDialog::new().add_filter("JSONC",&["jsonc","json"]).pick_file(){self.status=match self.select_rule_file(&path){Ok(n)=>format!("已引用原始規則（{n} 個音效事件）"),Err(e)=>e};}}
        muted(ui,p,if mode=="official"{"官方範本：自動建目錄、放 MP3 即可，沒有音檔則略過。"}else{"自訂規則：在音效資源選取原始 Events.jsonc，不複製，也不覆蓋官方範本。"});
        if ui.add_enabled(!running,egui::Button::new("套用範本並建立資料夾")).clicked(){
         let path=crate::official_preset::active_path(&self.root,&self.cfg);
         let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));
-        self.status=if !root.is_absolute(){"請先選擇音效總目錄".into()}else{match crate::official_preset::ensure(&path).and_then(|_|crate::catalog::Catalog::load(&path)).and_then(|c|c.create_folders(&root)){Ok(ids)=>{self.asset_doc=None;match self.save_ui(){Ok(())=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e}},Err(e)=>e}};
+        self.status=if !root.is_absolute(){"請先選擇音效總目錄".into()}else{match crate::official_preset::ensure_selected(&self.root,&self.cfg).and_then(|p|crate::catalog::Catalog::load(&p)).and_then(|c|c.create_folders(&root)){Ok(ids)=>{self.asset_doc=None;match self.save_ui(){Ok(())=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e}},Err(e)=>e}};
        }
       });
       section(ui,p,"官方新事件探索","記錄新 EventName 與欄位型態，不記錄玩家名稱或原始值。停止引擎後可加入目前規則。",|ui|{
@@ -538,7 +540,7 @@ impl eframe::App for Launcher{
         let mapped=existing.as_ref().is_some_and(|c|c.events.values().any(|d|d.trigger.as_ref().is_some_and(|t|t.event==name)));
         if ui.add_enabled(!running&&!mapped,egui::Button::new(if mapped{"已加入"}else{"建立事件及資料夾"})).clicked(){
          let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));
-         self.status=if !root.is_absolute(){"請先選擇音效總目錄".into()}else{match crate::official_preset::add_discovered(&path,&root,&name){Ok(id)=>{self.asset_doc=None;format!("已新增 {id}")},Err(e)=>e}};
+         self.status=if !root.is_absolute(){"請先選擇音效總目錄".into()}else{match crate::official_preset::ensure_selected(&self.root,&self.cfg).and_then(|p|crate::official_preset::add_discovered(&p,&root,&name)){Ok(id)=>{self.asset_doc=None;format!("已新增 {id}")},Err(e)=>e}};
         }
        }
       });
