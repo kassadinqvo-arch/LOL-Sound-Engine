@@ -139,6 +139,9 @@ struct Snapshot {
     fade_ms: u64,
     api_connected: bool,
     event_decks: Vec<DeckView>,
+    playback_positions:BTreeMap<String,u64>,
+    background_position_ms:u64,
+    native_clock:bool,
     source: Option<String>,
 }
 struct Runtime {
@@ -153,6 +156,7 @@ struct Runtime {
     pool_state:PoolState,
     volumes:Volumes,
     delayed:delayed::Delayed,
+    last_sync:Instant,
 }
 struct PendingCross{name:String,file:PathBuf,volume:f64,at:Instant,fade:u64,envelope:Option<Envelope>,late_rule:Option<Option<events::Rule>>}
 #[derive(Default,Serialize,Deserialize)]
@@ -186,6 +190,7 @@ impl App {
             if let Some(n)=next.iter().find(|n|n.id==d.id){if n.retiring&&n.gain==0.0&&d.gain!=0.0{rt.journal.emit("FADING",n,Some("PREEMPTED_SAFE_HANDOFF"),None);}}
             else {rt.journal.emit("INTERRUPTED",d,Some("REPLACED_OR_STOPPED"),next.iter().find(|n|n.channel==d.channel&&!n.retiring).map(|n|n.name.as_str()));}
         }
+        rt.snap.playback_positions.retain(|id,_|next.iter().any(|d|d.id==*id));
         rt.snap.event_decks=next;
         if rt.snap.active && was_busy!=busy {
             rt.snap.gain=background_gain(rt.snap.base.unwrap_or(0.0),busy,false,false)*rt.volumes.bg();
@@ -196,6 +201,7 @@ impl App {
     fn publish(&self, rt: &Runtime) { self.updates.send_replace(rt.snap.clone()); }
     fn bgm_path(&self,category:Category)->&Path{self.config.paths.bgm_categories.path(category).unwrap_or(&self.config.paths.bgm_default)}
     fn select(&self, rt: &mut Runtime) {
+        rt.snap.background_position_ms=0;
         rt.snap.track_name = None;
         rt.snap.track_id = None;
         let desired=rt.snap.desired_category;
@@ -325,7 +331,7 @@ async fn run_delayed(app:Arc<App>){
 async fn run_mixer(app:Arc<App>){
     let mut tick=tokio::time::interval(Duration::from_millis(100));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){let name=p.name.clone();let id=rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);if let Some(rule)=p.late_rule{rt.mixer.set_late_rule(&id,rule);}rt.journal.register(&id);if let Some(port)=app.config.server.vima_final_cross_port{tokio::spawn(notify_vima(port,name,p.fade));}}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}}
+    loop{tick.tick().await;let mut rt=app.runtime.lock().await;let old=rt.snap.event_decks.clone();let now=Instant::now();rt.mixer.tick(now);if rt.pending_cross.as_ref().is_some_and(|p|now>=p.at){if let Some(p)=rt.pending_cross.take(){let name=p.name.clone();let id=rt.mixer.handoff(p.name,p.file,p.volume,0,p.fade,p.envelope);if let Some(rule)=p.late_rule{rt.mixer.set_late_rule(&id,rule);}rt.journal.register(&id);if let Some(port)=app.config.server.vima_final_cross_port{tokio::spawn(notify_vima(port,name,p.fade));}}}app.sync_events(&mut rt);if old!=rt.snap.event_decks{app.publish(&rt);}else if rt.snap.native_clock!=app.native_ready.load(Ordering::Acquire){publish_clock(&app,&mut rt);}}
 }
 async fn notify_vima(port:u16,name:String,fade:u64){
  if let Ok(client)=reqwest::Client::builder().no_proxy().timeout(Duration::from_millis(500)).build(){let _=client.post(format!("http://127.0.0.1:{port}/api/level6-final-cross")).json(&json!({"replaced_by":name,"fade_ms":fade})).send().await;}
@@ -660,14 +666,26 @@ async fn player_socket(app:Arc<App>,mut socket:WebSocket){
     }
 }
 
+fn publish_clock(app:&App,rt:&mut Runtime){
+ let native=app.native_ready.load(Ordering::Acquire);
+ if native!=rt.snap.native_clock||rt.last_sync.elapsed()>=Duration::from_millis(500){
+  rt.snap.native_clock=native;rt.last_sync=Instant::now();app.publish(rt);
+ }
+}
 async fn player_report(app:&App,v:&Value){
+                if v["action"]=="background_position"{
+                  let mut rt=app.runtime.lock().await;
+                  if rt.snap.active&&v["epoch"].as_str()==Some(rt.snap.epoch.as_str())&&v["track_id"].as_str()==rt.snap.track_id.as_deref(){
+                   if let Some(pos)=v["position_ms"].as_u64().filter(|n|*n<=86_400_000){rt.snap.background_position_ms=pos;publish_clock(app,&mut rt);}
+                  }return;
+                }
                 if v["action"]=="event_position" {
                     let mut rt=app.runtime.lock().await;
                     if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) {
                         if let (Some(id),Some(pos))=(v["playback_id"].as_str(),v["position_ms"].as_f64()){
-                            if let Some(d)=rt.snap.event_decks.iter().find(|d|d.id==id).cloned(){rt.journal.observe(&d,pos.max(0.0) as u64,v["duration_ms"].as_u64().unwrap_or(0));}
+                            if let Some(d)=rt.snap.event_decks.iter().find(|d|d.id==id).cloned(){let pos=pos.clamp(0.0,86_400_000.0) as u64;rt.journal.observe(&d,pos,v["duration_ms"].as_u64().unwrap_or(0));rt.snap.playback_positions.insert(id.to_owned(),pos);}
                             let old=rt.snap.event_decks.clone();rt.mixer.position(id,pos);app.sync_events(&mut rt);
-                            if old!=rt.snap.event_decks{app.publish(&rt);}
+                            if old!=rt.snap.event_decks{app.publish(&rt);}else{publish_clock(app,&mut rt);}
                         }
                     }
                     return;
@@ -683,7 +701,7 @@ async fn player_report(app:&App,v:&Value){
                     rt.snap.fade_ms=app.config.background.fade_in_ms;
                     if v["action"]=="failed" {
                         rt.snap.track_id=None;
-                        rt.snap.track_name=None;
+                        rt.snap.track_name=None;rt.snap.background_position_ms=0;
                         rt.next_retry=Instant::now()+Duration::from_secs(5);
                     } else { app.select(&mut rt); }
                     app.publish(&rt);
@@ -754,7 +772,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let preferred=std::fs::read_to_string(&port_path).ok().and_then(|s|serde_json::from_str::<u16>(&s).ok()).filter(|p|*p>=1024&&![8787,2999,config.server.api_manager_port].contains(p)).unwrap_or(config.server.port);
     let (listener,port)=match tokio::net::TcpListener::bind(("127.0.0.1",preferred)).await{Ok(l)=>(l,preferred),Err(_) if preferred!=config.server.port=>(tokio::net::TcpListener::bind(("127.0.0.1",config.server.port)).await?,config.server.port),Err(e)=>return Err(e.into())};
     let (listener_tx,mut listener_rx)=tokio::sync::mpsc::unbounded_channel();
-    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,category:Category::FullGame,desired_category:Category::FullGame,game_time:None,kill_difference:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),source:None};
+    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,category:Category::FullGame,desired_category:Category::FullGame,game_time:None,kill_difference:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),playback_positions:BTreeMap::new(),background_position_ms:0,native_clock:false,source:None};
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
@@ -767,7 +785,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let output=std::fs::read_to_string(&output_path).ok().and_then(|s|serde_json::from_str::<OutputSettings>(&s).ok()).unwrap_or_else(||config.output.clone());
     let source_path=background::sibling_path(&config.paths.shuffle_state,".source.json");
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
-    let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
+    let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default(),last_sync:Instant::now()}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
     #[cfg(windows)] native_audio::spawn(app.clone());
     tokio::spawn(run_inputs(app.clone()));
     tokio::spawn(run_mixer(app.clone()));

@@ -12,12 +12,17 @@ fn resolve_device(wanted:Option<&str>)->Option<(cpal::Device,String,bool)>{
  let device=host.default_output_device()?;let name=device.name().ok()?;Some((device,name,wanted.is_some()))
 }
 fn report_status(app:&App,msg:String){if let Ok(mut s)=app.native_status.lock(){*s=msg;}}
-struct Voice{sink:Sink,duration:u64,start:f32,target:f32,current:f32,at:Instant,fade:Duration,seek:u64,finished:bool}
+struct Voice{sink:Sink,duration:u64,start:f32,target:f32,current:f32,at:Instant,fade:Duration,seek:u64,finished:bool,last_position:u64,last_progress:Instant}
 impl Voice{
  fn open(handle:&OutputStreamHandle,path:&Path)->Result<Self,String>{
   let src=Decoder::new(BufReader::new(File::open(path).map_err(|e|e.to_string())?)).map_err(|e|e.to_string())?;
   let duration=src.total_duration().map_or(0,|d|d.as_millis() as u64);let sink=Sink::try_new(handle).map_err(|e|e.to_string())?;
-  sink.set_volume(0.0);sink.append(src);Ok(Self{sink,duration,start:0.0,target:0.0,current:0.0,at:Instant::now(),fade:Duration::ZERO,seek:0,finished:false})
+  sink.set_volume(0.0);sink.append(src);Ok(Self{sink,duration,start:0.0,target:0.0,current:0.0,at:Instant::now(),fade:Duration::ZERO,seek:0,finished:false,last_position:0,last_progress:Instant::now()})
+ }
+ fn stalled(&mut self,expected:bool)->bool{
+  let pos=self.sink.get_pos().as_millis() as u64;
+  if !expected||self.sink.empty()||pos!=self.last_position{self.last_position=pos;self.last_progress=Instant::now();return false;}
+  self.last_progress.elapsed()>=Duration::from_secs(3)
  }
  fn gain(&mut self,target:f32,fade:u64){
   let now=Instant::now();let p=if self.fade.is_zero(){1.0}else{(now.saturating_duration_since(self.at).as_secs_f32()/self.fade.as_secs_f32()).clamp(0.,1.)};
@@ -26,17 +31,18 @@ impl Voice{
   if self.fade.is_zero(){self.current=self.target;}self.sink.set_volume(self.current);
  }
 }
-struct Plan{epoch:String,background:Option<(String,PathBuf,f64,u64,bool)>,decks:Vec<(DeckView,PathBuf,u64)>}
+struct Plan{epoch:String,background:Option<(String,PathBuf,f64,u64,bool,u64)>,decks:Vec<(DeckView,PathBuf,u64)>}
 pub fn spawn(app:Arc<App>){
  let handle=tokio::runtime::Handle::current();
  std::thread::Builder::new().name("wasapi-audio".into()).spawn(move||{
   let mut stream=None;let mut voices:HashMap<String,Voice>=HashMap::new();let mut failures=HashSet::new();
   let mut next_retry=Instant::now();let mut bg:Option<(String,Voice)>=None;let mut bg_failed=None::<String>;
-  let mut selected=None::<String>;let mut applied=None::<String>;let mut next_probe=Instant::now();let mut bg_resume=None::<(String,u64)>;
+  let mut selected=None::<String>;let mut applied=None::<String>;let mut next_probe=Instant::now();let mut bg_resume=None::<(String,u64)>;let mut stalled=false;
   while !*app.shutdown.borrow(){
    if !app.native_on.load(Ordering::Acquire){app.native_ready.store(false,Ordering::Release);voices.clear();failures.clear();bg=None;bg_failed=None;stream=None;applied=None;report_status(&app,"Disabled".into());std::thread::sleep(Duration::from_millis(100));continue;}
    let wanted=app.native_device.lock().ok().and_then(|d|d.clone());
    let now=Instant::now();
+   if stalled{app.native_ready.store(false,Ordering::Release);if let Some((id,v))=&bg{bg_resume=Some((id.clone(),v.sink.get_pos().as_millis() as u64));}voices.clear();failures.clear();bg=None;bg_failed=None;stream=None;applied=None;next_retry=now+Duration::from_millis(500);next_probe=next_retry;stalled=false;report_status(&app,"Audio progress stalled; reopening stream".into());}
    if wanted!=selected||now>=next_probe||(stream.is_none()&&now>=next_retry){
     selected=wanted.clone();next_probe=now+Duration::from_secs(2);
     let resolved=resolve_device(wanted.as_deref());
@@ -55,7 +61,7 @@ pub fn spawn(app:Arc<App>){
    let Some((_,output))=stream.as_ref()else{continue};
    let plan=handle.block_on(async{
     let rt=app.runtime.lock().await;
-    let background=rt.snap.track_id.as_ref().zip(rt.snap.track_name.as_ref()).and_then(|(id,name)|{let root=app.bgm_path(rt.snap.category).canonicalize().ok()?;let p=root.join(name).canonicalize().ok()?;p.starts_with(&root).then(||(id.clone(),p,rt.snap.gain,rt.snap.fade_ms,rt.snap.active))});
+    let background=rt.snap.track_id.as_ref().zip(rt.snap.track_name.as_ref()).and_then(|(id,name)|{let root=app.bgm_path(rt.snap.category).canonicalize().ok()?;let p=root.join(name).canonicalize().ok()?;p.starts_with(&root).then(||(id.clone(),p,rt.snap.gain,rt.snap.fade_ms,rt.snap.active,rt.snap.background_position_ms))});
     let decks=rt.snap.event_decks.iter().filter_map(|d|{let root=app.config.paths.event_root.as_ref()?.canonicalize().ok()?;let p=rt.mixer.file(&d.id)?.canonicalize().ok()?;if !p.starts_with(&root){return None;}let pos=rt.journal.position(&d.id).map_or(0,|(p,_)|p);Some((d.clone(),p,pos))}).collect();
     Plan{epoch:rt.snap.epoch.clone(),background,decks}
    });
@@ -68,16 +74,17 @@ pub fn spawn(app:Arc<App>){
     if let Some(v)=voices.get_mut(&d.id){
      if let Some((seq,position))=d.seek{if seq!=v.seek{let _=v.sink.try_seek(Duration::from_millis(position));v.seek=seq;}}
      if d.paused{v.sink.pause();}else{v.sink.play();}v.gain(d.gain as f32,d.fade_ms);
+     stalled|=v.stalled(!d.paused&&!v.finished);
      if v.sink.empty(){if !v.finished{v.finished=true;reports.push(serde_json::json!({"action":"event_ended","playback_id":d.id,"epoch":plan.epoch}));}}
      else{reports.push(serde_json::json!({"action":"event_position","playback_id":d.id,"epoch":plan.epoch,"position_ms":v.sink.get_pos().as_millis() as u64,"duration_ms":v.duration}));}
     }
    }
-   if let Some((id,path,gain,fade,active))=plan.background{
-    if bg.as_ref().is_none_or(|(old,_)|old!=&id)&&active&&bg_failed.as_ref()!=Some(&id){bg=None;match Voice::open(output,&path){Ok(v)=>{if let Some((old,pos))=bg_resume.take(){if old==id{let _=v.sink.try_seek(Duration::from_millis(pos));}}bg=Some((id.clone(),v));},Err(_)=>{bg_failed=Some(id.clone());reports.push(serde_json::json!({"action":"failed","track_id":id,"epoch":plan.epoch}));}}}
-    if let Some((old,v))=&mut bg{if old==&id{v.gain(gain as f32,fade);if v.sink.empty()&&!v.finished{v.finished=true;reports.push(serde_json::json!({"action":"ended","track_id":id,"epoch":plan.epoch}));}}}
+   if let Some((id,path,gain,fade,active,position))=plan.background{
+    if bg.as_ref().is_none_or(|(old,_)|old!=&id)&&active&&bg_failed.as_ref()!=Some(&id){bg=None;match Voice::open(output,&path){Ok(v)=>{let pos=bg_resume.take().filter(|(old,_)|old==&id).map_or(position,|(_,p)|p.max(position));if pos>0{let _=v.sink.try_seek(Duration::from_millis(pos));}bg=Some((id.clone(),v));},Err(_)=>{bg_failed=Some(id.clone());reports.push(serde_json::json!({"action":"failed","track_id":id,"epoch":plan.epoch}));}}}
+    if let Some((old,v))=&mut bg{if old==&id{v.gain(gain as f32,fade);stalled|=v.stalled(active&&!v.finished);if active&&!v.sink.empty(){reports.push(serde_json::json!({"action":"background_position","track_id":id,"epoch":plan.epoch,"position_ms":v.sink.get_pos().as_millis() as u64}));}if v.sink.empty()&&!v.finished{v.finished=true;reports.push(serde_json::json!({"action":"ended","track_id":id,"epoch":plan.epoch}));}}}
     if !active&&bg.as_ref().is_some_and(|(_,v)|v.current<=0.00001&&v.target<=0.00001){bg=None;}
    }else{bg=None;bg_failed=None;}
-   handle.block_on(async{if app.native_on.load(Ordering::Acquire){for report in reports{crate::player_report(&app,&report).await;}}});
+   handle.block_on(async{if !stalled&&app.native_on.load(Ordering::Acquire){for report in reports{crate::player_report(&app,&report).await;}}});
    std::thread::sleep(Duration::from_millis(40));
   }
   app.native_ready.store(false,Ordering::Release);

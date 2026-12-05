@@ -80,6 +80,7 @@ function applyEventControls(d,view){
     else d.audio.play().catch(e=>{if(eventPlayers.get(view.id)===d&&e.name!=="AbortError")eventReport(view.id,"event_failed");});
   }
 }
+function alignAudio(a,pos,force=false){if(!Number.isFinite(pos)||pos<0)return;const t=pos/1000;const apply=()=>{if(force||Math.abs(a.currentTime-t)>0.35){try{a.currentTime=Math.min(t,Number.isFinite(a.duration)?a.duration:t);}catch{}}};if(a.readyState>0)apply();else if(force)a.addEventListener('loadedmetadata',apply,{once:true});}
 function receiveEvents(s){
   if(epoch!==s.epoch)for(const id of eventPlayers.keys())clearEvent(id);
   const decks=s.event_decks||[],ids=new Set(decks.map(d=>d.id));
@@ -87,18 +88,20 @@ function receiveEvents(s){
   for(const view of decks){
     const target=Math.max(0,Math.min(1,view.gain));
     let d=eventPlayers.get(view.id);
-    if(d){applyEventControls(d,view);if(eventPending.has(view.id)){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(eventPending.get(view.id)));}else if(d.target!==target)eventRamp(d,target,view.fade_ms);continue;}
+    if(d){applyEventControls(d,view);if(s.native_clock&&!view.paused&&d.audio.readyState>0&&!d.audio.seeking)alignAudio(d.audio,s.playback_positions?.[view.id]);if(eventPending.has(view.id)){if(ws.readyState===WebSocket.OPEN)ws.send(JSON.stringify(eventPending.get(view.id)));}else if(d.target!==target)eventRamp(d,target,view.fade_ms);continue;}
     const el=new Audio();el.preload="auto";el.volume=target;
     d={audio:el,target,frame:0,paused:true,seek:null};eventPlayers.set(view.id,d);
     el.addEventListener("ended",()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_ended");});
     el.addEventListener("error",()=>{if(eventPlayers.get(view.id)===d)eventReport(view.id,"event_failed");});
     el.src="/event-audio/"+encodeURIComponent(view.id);
+    if(!view.seek)alignAudio(el,s.playback_positions?.[view.id],true);
     applyEventControls(d,view);
   }
 }
 
 setInterval(()=>{
   if(!ws||ws.readyState!==WebSocket.OPEN||!epoch)return;
+  if(track&&latest?.active&&!audio.paused&&Number.isFinite(audio.currentTime))ws.send(JSON.stringify({action:'background_position',epoch,track_id:track,position_ms:Math.round(audio.currentTime*1000)}));
   for(const [id,d] of eventPlayers){
     if(!eventPending.has(id)&&!d.audio.paused&&Number.isFinite(d.audio.currentTime))
       ws.send(JSON.stringify({action:"event_position",epoch,playback_id:id,position_ms:Math.round(d.audio.currentTime*1000),duration_ms:Number.isFinite(d.audio.duration)?Math.round(d.audio.duration*1000):0}));
@@ -111,12 +114,13 @@ async function receive(s){
   if(epoch!==s.epoch){++playGeneration;clearTrack();epoch=s.epoch;}
   if(!s.active||!s.track_id){++playGeneration;if(track&&(!previous||previous.active||previous.track_id!==s.track_id))ramp(0,s.active?100:s.fade_ms,true);return;}
   if(track===s.track_id){
+    if(s.native_clock&&audio.readyState>0&&!audio.seeking)alignAudio(audio,s.background_position_ms);
     if(pending){flush();return;}
     if(!previous||!previous.active||previous.gain!==s.gain)ramp(s.gain,s.fade_ms);
     return;
   }
   const generation=++playGeneration;clearTrack();track=s.track_id;
-  initGraph();audio.src="/background-audio/"+encodeURIComponent(track);
+  initGraph();audio.src="/background-audio/"+encodeURIComponent(track);alignAudio(audio,s.background_position_ms,true);
   if(context&&context.state!=="running"){
     try{await Promise.race([context.resume(),new Promise((_,reject)=>setTimeout(()=>reject(new Error("resume timeout")),1000))]);}
     catch(e){if(generation!==playGeneration)return;nativeFallback();}
