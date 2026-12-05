@@ -39,7 +39,7 @@ fn paint_layer(p:&egui::Painter,r:egui::Rect,t:&egui::TextureHandle,l:&Layer){
  let size=t.size_vec2();if size.x<=0.||size.y<=0.||r.width()<=0.||r.height()<=0.{return;}
  let [top,right,bottom,left]=l.crop;let natural=egui::vec2(size.x*(1.-left-right),size.y*(1.-top-bottom));
  let scale=match l.fit.as_str(){"contain"=>(r.width()/natural.x).min(r.height()/natural.y),"cover"=>(r.width()/natural.x).max(r.height()/natural.y),"original"=>1.,_=>1.};
- let dest=if l.fit=="stretch"{r.size()}else{natural*scale};let q=egui::Rect::from_center_size(r.center(),dest);let center=q.center();let angle=l.rotation.to_radians();let (sin,cos)=angle.sin_cos();
+ let dest=(if l.fit=="stretch"{r.size()}else{natural*scale})*l.zoom;let origin=r.center()+egui::vec2(r.width()*l.offset[0],r.height()*l.offset[1]);let q=egui::Rect::from_center_size(origin,dest);let center=q.center();let angle=l.rotation.to_radians();let (sin,cos)=angle.sin_cos();
  let mut u=[left,1.-right];let mut v=[top,1.-bottom];if l.flip_x{u.swap(0,1);}if l.flip_y{v.swap(0,1);}
  let mut mesh=egui::Mesh::with_texture(t.id());let color=egui::Color32::from_white_alpha((l.opacity*255.).round()as u8);
  for (pos,uv) in [(q.left_top(),egui::pos2(u[0],v[0])),(q.right_top(),egui::pos2(u[1],v[0])),(q.right_bottom(),egui::pos2(u[1],v[1])),(q.left_bottom(),egui::pos2(u[0],v[1]))]{let d=pos-center;let pos=center+egui::vec2(d.x*cos-d.y*sin,d.x*sin+d.y*cos);mesh.vertices.push(egui::epaint::Vertex{pos,uv,color});}

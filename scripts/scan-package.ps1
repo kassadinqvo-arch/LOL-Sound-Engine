@@ -16,8 +16,16 @@ $scanner=Get-ChildItem -LiteralPath $platform -Directory -ErrorAction SilentlyCo
 if (!$scanner) { $scanner=Join-Path $env:ProgramFiles 'Windows Defender\MpCmdRun.exe' }
 if (!(Test-Path -LiteralPath $scanner)) { throw 'No Defender command-line scanner' }
 if ((Get-AuthenticodeSignature -LiteralPath $scanner).Status -ne 'Valid') { throw 'Invalid scanner signature' }
-& $scanner -SignatureUpdate 2>&1 | Tee-Object -FilePath $Report -Append
-if ($LASTEXITCODE -ne 0) { throw 'Defender signature update failed' }
+# Windows Update may temporarily own the installer (0x80070652). Retry without disabling protection.
+$updateOk=$false
+for ($attempt=1; $attempt -le 3; $attempt++) {
+    & $scanner -SignatureUpdate 2>&1 | Tee-Object -FilePath $Report -Append
+    $code=$LASTEXITCODE
+    if ($code -eq 0) { $updateOk=$true; break }
+    "Signature update attempt $attempt failed: $code" | Add-Content -LiteralPath $Report
+    if ($attempt -lt 3) { Start-Sleep -Seconds 15 }
+}
+if (!$updateOk) { throw 'Defender signature update failed after retries' }
 & $scanner -Scan -ScanType 3 -File $target 2>&1 | Tee-Object -FilePath $Report -Append
 $scanCode=$LASTEXITCODE
 "Scan exit: $scanCode" | Add-Content -LiteralPath $Report

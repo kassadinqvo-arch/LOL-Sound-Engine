@@ -451,6 +451,9 @@ impl eframe::App for Launcher{
        let mut remove=None;let mut up=None;let mut changed=false;
        for (i,l) in self.appearance.layers.iter_mut().enumerate(){ui.group(|ui|{ui.horizontal_wrapped(|ui|{ui.label(if appearance::is_video(&l.id){"影片圖層（網頁）"}else{"圖片圖層"});if ui.button("上移").clicked(){up=Some(i);}if ui.button("移除").clicked(){remove=Some(i);}});
         egui::ComboBox::from_id_salt(("wall_fit",i)).selected_text(&l.fit).show_ui(ui,|ui|{for mode in ["cover","contain","stretch","original"]{changed|=ui.selectable_value(&mut l.fit,mode.to_owned(),mode).changed();}});
+        let mut zoom=l.zoom*100.;ui.horizontal(|ui|{if ui.add(egui::Slider::new(&mut zoom,10.0..=400.).step_by(1.).suffix("%").text("縮放比例")).changed(){l.zoom=zoom/100.;changed=true;}if ui.button("100%").clicked(){l.zoom=1.;changed=true;}});
+        for (label,v) in ["水平位置","垂直位置"].into_iter().zip(l.offset.iter_mut()){let mut pct=*v*100.;if ui.add(egui::Slider::new(&mut pct,-100.0..=100.).step_by(1.).suffix("%").text(label)).changed(){*v=pct/100.;changed=true;}}
+        if ui.button("置中").clicked(){l.offset=[0.;2];changed=true;}
         changed|=ui.add(egui::Slider::new(&mut l.opacity,0.0..=1.).text("透明度")).changed();changed|=ui.add(egui::Slider::new(&mut l.rotation,-180.0..=180.).text("旋轉")).changed();for (label,v) in ["上","右","下","左"].into_iter().zip(l.crop.iter_mut()){changed|=ui.add(egui::Slider::new(v,0.0..=0.45).text(format!("{label}裁切"))).changed();}
         changed|=toggle(ui,p,&mut l.flip_x,"水平翻轉").changed();changed|=toggle(ui,p,&mut l.flip_y,"垂直翻轉").changed();
        });}
