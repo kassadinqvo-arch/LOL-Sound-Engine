@@ -47,3 +47,5 @@ pub fn save_settings(path:&std::path::Path,value:&Value)->Result<(),String>{
  if result.is_err(){let _=fs::remove_file(tmp);}result.map_err(|e|e.to_string())
 }
 #[cfg(test)]mod setting_tests{use super::*;#[test]fn settings_keep_comments_and_insert(){let raw="{// root\n\"paths\":{\"event_root\":\"A\" /* folder */}, // keep\n\"server\":{\"port\":18787}}";let out=merge_value(raw,&[],&serde_json::json!({"paths":{"event_root":"B","bgm_default":"C"},"server":{"port":18787},"launcher":{"theme":"dark"}})).unwrap();assert!(out.contains("/* folder */"));assert!(out.contains("// keep"));assert_eq!(crate::catalog::parse_jsonc(&out).unwrap()["paths"]["bgm_default"],"C");}}
+
+pub fn insert_event(raw:&str,id:&str,rule:&Value)->Result<String,String>{let parsed=crate::catalog::parse_jsonc(raw)?;if parsed["events"].get(id).is_some(){return Err("event ID exists".into());}merge_value(raw,&["events".into(),id.into()],rule)}

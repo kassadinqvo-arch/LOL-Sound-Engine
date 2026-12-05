@@ -1,0 +1,1543 @@
+// 官方事件基礎範本；每個目錄可放任意 MP3。細分類優先，缺檔則嘗試通用分類。
+// 本範本僅使用原始 Live Client Data API 與通用欄位，不依賴 API Manager 的判定結果。
+{
+  "events": {
+    "GAME_START": {
+      "display_name": "遊戲開始",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/遊戲流程/遊戲開始",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "GameStart",
+        "conditions": []
+      }
+    },
+    "MINIONS_SPAWNING": {
+      "display_name": "小兵出生",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/遊戲流程/小兵出生",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "MinionsSpawning",
+        "conditions": []
+      }
+    },
+    "GAME_END": {
+      "display_name": "遊戲結束（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/遊戲流程/遊戲結束（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "GameEnd",
+        "conditions": []
+      }
+    },
+    "CHAMPION_KILL": {
+      "display_name": "英雄擊殺（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/英雄擊殺（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": []
+      }
+    },
+    "FIRST_BLOOD": {
+      "display_name": "首殺（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/首殺（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "FirstBlood",
+        "conditions": []
+      }
+    },
+    "MULTIKILL": {
+      "display_name": "連殺（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/連續擊殺/連殺（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Multikill",
+        "conditions": []
+      }
+    },
+    "ACE": {
+      "display_name": "團滅（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/團滅/團滅（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Ace",
+        "conditions": []
+      }
+    },
+    "TURRET_KILLED": {
+      "display_name": "防禦塔摧毀（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/防禦塔摧毀（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "TurretKilled",
+        "conditions": []
+      }
+    },
+    "FIRST_BRICK": {
+      "display_name": "首塔（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/首塔（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "FirstBrick",
+        "conditions": []
+      }
+    },
+    "INHIB_KILLED": {
+      "display_name": "兵營摧毀（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/兵營摧毀（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibKilled",
+        "conditions": []
+      }
+    },
+    "INHIB_SOON": {
+      "display_name": "兵營即將重生（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/兵營即將重生（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibRespawningSoon",
+        "conditions": []
+      }
+    },
+    "INHIB_RESPAWN": {
+      "display_name": "兵營重生（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/兵營重生（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibRespawned",
+        "conditions": []
+      }
+    },
+    "DRAGON_KILL": {
+      "display_name": "巨龍擊殺（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/巨龍擊殺（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": []
+      }
+    },
+    "HORDE_KILL": {
+      "display_name": "虛空幼蟲（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/虛空幼蟲（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HordeKill",
+        "conditions": []
+      }
+    },
+    "HERALD_KILL": {
+      "display_name": "峽谷先鋒（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/峽谷先鋒（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HeraldKill",
+        "conditions": []
+      }
+    },
+    "BARON_KILL": {
+      "display_name": "巴龍（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 1,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/巴龍（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "BaronKill",
+        "conditions": []
+      }
+    },
+    "WIN": {
+      "display_name": "勝利",
+      "enabled": true,
+      "channel": "main",
+      "priority": 7,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/遊戲流程/勝利",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "GameEnd",
+        "conditions": [
+          {
+            "field": "result",
+            "operator": "equals",
+            "value": "win"
+          }
+        ]
+      }
+    },
+    "LOSE": {
+      "display_name": "失敗",
+      "enabled": true,
+      "channel": "main",
+      "priority": 7,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/遊戲流程/失敗",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "GameEnd",
+        "conditions": [
+          {
+            "field": "result",
+            "operator": "equals",
+            "value": "lose"
+          }
+        ]
+      }
+    },
+    "SOLO_KILL": {
+      "display_name": "單殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/單殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": [
+          {
+            "field": "killer.is_self",
+            "operator": "equals",
+            "value": true
+          },
+          {
+            "field": "kill.is_solo",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    },
+    "SELF_KILL": {
+      "display_name": "一般擊殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/一般擊殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": [
+          {
+            "field": "killer.is_self",
+            "operator": "equals",
+            "value": true
+          },
+          {
+            "field": "kill.is_solo",
+            "operator": "equals",
+            "value": false
+          }
+        ]
+      }
+    },
+    "SELF_ASSIST": {
+      "display_name": "助攻",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/助攻",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": [
+          {
+            "field": "kill.self_assist",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    },
+    "SELF_DEATH": {
+      "display_name": "自己死亡",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/自己死亡",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": [
+          {
+            "field": "victim.is_self",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    },
+    "ALLY_KILL": {
+      "display_name": "隊友擊殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 2,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/隊友擊殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": [
+          {
+            "field": "killer.relation",
+            "operator": "equals",
+            "value": "teammate"
+          },
+          {
+            "field": "kill.self_assist",
+            "operator": "equals",
+            "value": false
+          }
+        ]
+      }
+    },
+    "ENEMY_KILL": {
+      "display_name": "敵方擊殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 2,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/敵方擊殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "ChampionKill",
+        "conditions": [
+          {
+            "field": "killer.relation",
+            "operator": "equals",
+            "value": "enemy"
+          },
+          {
+            "field": "victim.is_self",
+            "operator": "equals",
+            "value": false
+          }
+        ]
+      }
+    },
+    "FIRST_BLOOD_SELF": {
+      "display_name": "自己首殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 5,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/自己首殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "FirstBlood",
+        "conditions": [
+          {
+            "field": "killer.is_self",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    },
+    "FIRST_BLOOD_MY": {
+      "display_name": "我方首殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/我方首殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "FirstBlood",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "FIRST_BRICK_MY": {
+      "display_name": "我方首塔",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/我方首塔",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "FirstBrick",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "ACE_MY": {
+      "display_name": "團滅敵方",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/團滅/團滅敵方",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Ace",
+        "conditions": [
+          {
+            "field": "ace.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "INHIB_KILLED_MY": {
+      "display_name": "我方兵營告破",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/我方兵營告破",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "INHIB_SOON_MY": {
+      "display_name": "我方兵營即將重生",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/我方兵營即將重生",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibRespawningSoon",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "INHIB_RESPAWN_MY": {
+      "display_name": "我方兵營重生",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/我方兵營重生",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibRespawned",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "HORDE_MY": {
+      "display_name": "我方虛空幼蟲",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/我方虛空幼蟲",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HordeKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "HERALD_MY": {
+      "display_name": "我方峽谷先鋒",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/我方峽谷先鋒",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HeraldKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "BARON_MY": {
+      "display_name": "我方巴龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/我方巴龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "BaronKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "FIRST_BLOOD_ENEMY": {
+      "display_name": "敵方首殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/英雄擊殺/敵方首殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "FirstBlood",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "FIRST_BRICK_ENEMY": {
+      "display_name": "敵方首塔",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/敵方首塔",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "FirstBrick",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "ACE_ENEMY": {
+      "display_name": "我方遭團滅",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/團滅/我方遭團滅",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Ace",
+        "conditions": [
+          {
+            "field": "ace.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "INHIB_KILLED_ENEMY": {
+      "display_name": "敵方兵營告破",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/敵方兵營告破",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "INHIB_SOON_ENEMY": {
+      "display_name": "敵方兵營即將重生",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/敵方兵營即將重生",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibRespawningSoon",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "INHIB_RESPAWN_ENEMY": {
+      "display_name": "敵方兵營重生",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/兵營/敵方兵營重生",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "InhibRespawned",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "HORDE_ENEMY": {
+      "display_name": "敵方虛空幼蟲",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/敵方虛空幼蟲",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HordeKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "HERALD_ENEMY": {
+      "display_name": "敵方峽谷先鋒",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/敵方峽谷先鋒",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HeraldKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "BARON_ENEMY": {
+      "display_name": "敵方巴龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/敵方巴龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "BaronKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "MULTIKILL_2": {
+      "display_name": "雙殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 4,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/連續擊殺/雙殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Multikill",
+        "conditions": [
+          {
+            "field": "killer.is_self",
+            "operator": "equals",
+            "value": true
+          },
+          {
+            "field": "event.KillStreak",
+            "operator": "equals",
+            "value": 2
+          }
+        ]
+      }
+    },
+    "MULTIKILL_3": {
+      "display_name": "三連殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 5,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/連續擊殺/三連殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Multikill",
+        "conditions": [
+          {
+            "field": "killer.is_self",
+            "operator": "equals",
+            "value": true
+          },
+          {
+            "field": "event.KillStreak",
+            "operator": "equals",
+            "value": 3
+          }
+        ]
+      }
+    },
+    "MULTIKILL_4": {
+      "display_name": "四連殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 6,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/連續擊殺/四連殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Multikill",
+        "conditions": [
+          {
+            "field": "killer.is_self",
+            "operator": "equals",
+            "value": true
+          },
+          {
+            "field": "event.KillStreak",
+            "operator": "equals",
+            "value": 4
+          }
+        ]
+      }
+    },
+    "MULTIKILL_5": {
+      "display_name": "五連殺",
+      "enabled": true,
+      "channel": "main",
+      "priority": 7,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/連續擊殺/五連殺",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "Multikill",
+        "conditions": [
+          {
+            "field": "killer.is_self",
+            "operator": "equals",
+            "value": true
+          },
+          {
+            "field": "event.KillStreak",
+            "operator": "equals",
+            "value": 5
+          }
+        ]
+      }
+    },
+    "TURRET_ENEMY_OUTER": {
+      "display_name": "擊破敵方外塔",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/擊破敵方外塔",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "TurretKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          },
+          {
+            "field": "structure.tier",
+            "operator": "equals",
+            "value": "outer"
+          }
+        ]
+      }
+    },
+    "TURRET_ENEMY_MIDDLE": {
+      "display_name": "擊破敵方二塔",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/擊破敵方二塔",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "TurretKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          },
+          {
+            "field": "structure.tier",
+            "operator": "equals",
+            "value": "middle"
+          }
+        ]
+      }
+    },
+    "TURRET_ENEMY_INNER": {
+      "display_name": "擊破敵方高地塔",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/擊破敵方高地塔",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "TurretKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          },
+          {
+            "field": "structure.tier",
+            "operator": "equals",
+            "value": "inner"
+          }
+        ]
+      }
+    },
+    "TURRET_ENEMY_NEXUS": {
+      "display_name": "擊破敵方門牙",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/擊破敵方門牙",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "TurretKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          },
+          {
+            "field": "structure.tier",
+            "operator": "equals",
+            "value": "nexus"
+          }
+        ]
+      }
+    },
+    "TURRET_MY": {
+      "display_name": "我方防禦塔告破",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/我方防禦塔告破",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "TurretKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "TURRET_ENEMY": {
+      "display_name": "擊破敵方防禦塔（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 2,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/防禦塔/擊破敵方防禦塔（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "TurretKilled",
+        "conditions": [
+          {
+            "field": "structure.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "DRAGON_FIRE": {
+      "display_name": "火龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/火龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "dragon.type",
+            "operator": "equals",
+            "value": "fire"
+          },
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_WATER": {
+      "display_name": "水龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/水龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "dragon.type",
+            "operator": "equals",
+            "value": "water"
+          },
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_AIR": {
+      "display_name": "風龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/風龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "dragon.type",
+            "operator": "equals",
+            "value": "air"
+          },
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_EARTH": {
+      "display_name": "土龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/土龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "dragon.type",
+            "operator": "equals",
+            "value": "earth"
+          },
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_HEXTECH": {
+      "display_name": "海克斯科技龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/海克斯科技龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "dragon.type",
+            "operator": "equals",
+            "value": "hextech"
+          },
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_CHEMTECH": {
+      "display_name": "煉獄生化龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/煉獄生化龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "dragon.type",
+            "operator": "equals",
+            "value": "chemtech"
+          },
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_ELDER": {
+      "display_name": "遠古巨龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/遠古巨龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "dragon.type",
+            "operator": "equals",
+            "value": "elder"
+          },
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_MY": {
+      "display_name": "我方巨龍（通用）",
+      "enabled": true,
+      "channel": "main",
+      "priority": 2,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/我方巨龍（通用）",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          }
+        ]
+      }
+    },
+    "DRAGON_ENEMY": {
+      "display_name": "敵方巨龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 3,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/敵方巨龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "enemy"
+          }
+        ]
+      }
+    },
+    "DRAGON_STOLEN": {
+      "display_name": "搶龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 5,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/巨龍/搶龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "DragonKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          },
+          {
+            "field": "objective.stolen",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    },
+    "HORDE_STOLEN": {
+      "display_name": "搶幼蟲",
+      "enabled": true,
+      "channel": "main",
+      "priority": 5,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/搶幼蟲",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HordeKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          },
+          {
+            "field": "objective.stolen",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    },
+    "HERALD_STOLEN": {
+      "display_name": "搶先鋒",
+      "enabled": true,
+      "channel": "main",
+      "priority": 5,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/搶先鋒",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "HeraldKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          },
+          {
+            "field": "objective.stolen",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    },
+    "BARON_STOLEN": {
+      "display_name": "搶巴龍",
+      "enabled": true,
+      "channel": "main",
+      "priority": 5,
+      "audio": {
+        "mode": "folder",
+        "folder_path": "官方事件/史詩野怪/搶巴龍",
+        "selection": "shuffle_bag",
+        "auto_scan": true,
+        "volume": 100
+      },
+      "trigger": {
+        "event": "BaronKill",
+        "conditions": [
+          {
+            "field": "killer.side",
+            "operator": "equals",
+            "value": "ally"
+          },
+          {
+            "field": "objective.stolen",
+            "operator": "equals",
+            "value": true
+          }
+        ]
+      }
+    }
+  }
+}

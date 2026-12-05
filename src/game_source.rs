@@ -77,19 +77,51 @@ impl Cursor{
    let Some(id)=e["EventID"].as_u64()else{continue};if !self.seen.insert(id){continue;}
    // Baseline on first attach/source change, but allow fresh GameStart on a later match.
    let fresh=e["EventTime"].as_f64().zip(data["gameData"]["gameTime"].as_f64()).is_some_and(|(t,now)|now>=t&&now-t<=3.0);
-   if initial&&e["EventName"]!="GameEnd"{continue;}
+   if initial&&e["EventName"]!="GameEnd"&&e["EventName"]!="GameStart"{continue;}
    if !fresh{continue;}
    let mut v=normalize(e,data);v["history"]=json!(events.iter().filter(|old|old["EventID"].as_u64().is_some_and(|n|n<=id)).collect::<Vec<_>>());out.push(v);
   }
   out
  }
 }
+fn names(p:&Value)->Vec<&str>{["riotId","summonerName","riotIdGameName"].iter().filter_map(|k|p[*k].as_str()).filter(|s|!s.is_empty()).collect()}
+fn player<'a>(players:&'a [Value],name:&str)->Option<&'a Value>{
+ let exact:Vec<_>=players.iter().filter(|p|names(p).iter().any(|n|n.eq_ignore_ascii_case(name))).collect();
+ if exact.len()==1{return exact.first().copied();}
+ None
+}
+fn team(s:&str)->Option<&'static str>{match s.to_ascii_uppercase().as_str(){"ORDER"|"TORDER"|"T1"|"T100"|"100"=>Some("ORDER"),"CHAOS"|"TCHAOS"|"T2"|"T200"|"200"=>Some("CHAOS"),_=>None}}
+fn owner_team(s:&str)->Option<&'static str>{let mut parts=s.split('_');parts.next()?;team(parts.next()?)}
+fn side(my:Option<&str>,other:Option<&str>)->Option<&'static str>{Some(if my?==other?{"ally"}else{"enemy"})}
 fn normalize(e:&Value,data:&Value)->Value{
- let active=&data["activePlayer"];let killer=e["KillerName"].as_str();
- let names=[active["riotId"].as_str(),active["summonerName"].as_str(),active["riotIdGameName"].as_str()];
+ let active=&data["activePlayer"];let event_name=e["EventName"].as_str().unwrap_or("");
+ let players=data["allPlayers"].as_array().map(Vec::as_slice).unwrap_or(&[]);
+ let active_names=names(active);
+ let me=active_names.iter().find_map(|n|player(players,n));
+ let my_team=me.and_then(|p|p["team"].as_str()).and_then(team);
+ let is_self=|n:&str|->Option<bool>{if active_names.is_empty(){None}else if active_names.iter().any(|a|a.eq_ignore_ascii_case(n)){Some(true)}else if let (Some(p),Some(me))=(player(players,n),me){Some(std::ptr::eq(p,me))}else if me.is_some(){player(players,n).map(|_|false)}else{Some(false)}};
+ let actor=if event_name=="FirstBlood"{e["Recipient"].as_str()}else{e["KillerName"].as_str()};
  let mut v=json!({"event":e,"game":data["gameData"],"active_player":active});
- if let Some(k)=killer{if names.iter().any(|n|n.is_some_and(|n|n==k)){v["killer"]["is_self"]=json!(true);}else if names.iter().any(Option::is_some){v["killer"]["is_self"]=json!(false);}}
- if e["EventName"]=="ChampionKill"{if let Some(assists)=e["Assisters"].as_array(){v["kill"]["is_solo"]=json!(assists.is_empty());}}
+ if let Some(k)=actor{
+  if let Some(own)=is_self(k){v["killer"]["is_self"]=json!(own);}
+  let actor_team=player(players,k).and_then(|p|p["team"].as_str()).and_then(team);
+  if let Some(s)=side(my_team,actor_team){v["killer"]["side"]=json!(s);v["killer"]["relation"]=json!(if is_self(k)==Some(true){"self"}else if s=="ally"{"teammate"}else{"enemy"});}
+ }
+ if event_name=="ChampionKill"{
+  if let Some(n)=e["VictimName"].as_str(){if let Some(x)=is_self(n){v["victim"]["is_self"]=json!(x);}}
+  if let Some(assists)=e["Assisters"].as_array(){v["kill"]["is_solo"]=json!(assists.is_empty());if !active_names.is_empty(){v["kill"]["self_assist"]=json!(assists.iter().filter_map(Value::as_str).any(|n|is_self(n)==Some(true)));}}
+ }
+ if let Some(s)=e["AcingTeam"].as_str().and_then(team).and_then(|t|side(my_team,Some(t))){v["ace"]["side"]=json!(s);}
+ if matches!(event_name,"TurretKilled"|"InhibKilled"|"InhibRespawningSoon"|"InhibRespawned"){
+  if let Some(name)=e[event_name].as_str(){
+   if let Some(s)=side(my_team,owner_team(name)){v["structure"]["side"]=json!(s);}
+   // Standard Summoner's Rift identifiers observed in Live Client Data.
+   if event_name=="TurretKilled"{let tier=name.split('_').find_map(|p|match p{"P3"=>Some("outer"),"P2"=>Some("middle"),"P1"=>Some("inner"),"P0"|"P4"|"P5"=>Some("nexus"),_=>None});if let Some(t)=tier{v["structure"]["tier"]=json!(t);}}
+  }
+ }
+ if let Some(t)=e["DragonType"].as_str(){v["dragon"]["type"]=json!(t.to_ascii_lowercase());}
+ if let Some(stolen)=e["Stolen"].as_bool().or_else(||e["Stolen"].as_str().and_then(|s|match s.to_ascii_lowercase().as_str(){"true"=>Some(true),"false"=>Some(false),_=>None})){v["objective"]["stolen"]=json!(stolen);}
+ if let Some(r)=e["Result"].as_str(){v["result"]=json!(r.to_ascii_lowercase());}
  v
 }
 #[cfg(test)]mod tests{
@@ -106,3 +138,5 @@ fn normalize(e:&Value,data:&Value)->Value{
   let v=c.events("official","1",&d);assert_eq!(v.len(),1);assert_eq!(v[0]["killer"]["is_self"],true);assert_eq!(v[0]["kill"]["is_solo"],true);assert!(c.events("official","1",&d).is_empty());assert!(c.events("custom","1",&d).is_empty());
  }
 }
+
+#[cfg(test)]mod official_tests{use super::*;#[test]fn official_normalized_fields(){let d=json!({"activePlayer":{"riotId":"me#1"},"allPlayers":[{"riotId":"me#1","riotIdGameName":"me","team":"ORDER"},{"riotId":"ally#1","riotIdGameName":"ally","team":"ORDER"},{"riotId":"enemy#1","riotIdGameName":"enemy","team":"CHAOS"}]});let v=normalize(&json!({"EventName":"ChampionKill","KillerName":"ally","VictimName":"enemy","Assisters":["me"]}),&d);assert_eq!(v["killer"]["relation"],"teammate");assert_eq!(v["kill"]["self_assist"],true);let v=normalize(&json!({"EventName":"DragonKill","KillerName":"me","DragonType":"Fire","Stolen":"True"}),&d);assert_eq!(v["dragon"]["type"],"fire");assert_eq!(v["objective"]["stolen"],true);assert_eq!(v["killer"]["side"],"ally");let v=normalize(&json!({"EventName":"TurretKilled","TurretKilled":"Turret_TChaos_L1_P2_123"}),&d);assert_eq!(v["structure"]["side"],"enemy");assert_eq!(v["structure"]["tier"],"middle");}}

@@ -6,7 +6,7 @@ const LIMIT:usize=16*1024*1024;
 #[serde(deny_unknown_fields)]
 struct Bundle{version:u32,files:BTreeMap<String,String>}
 fn files(root:&Path)->BTreeMap<String,PathBuf>{
- let mut out=BTreeMap::from([("settings".into(),root.join("Settings.jsonc")),("events".into(),root.join("Events.jsonc"))]);
+ let mut out=BTreeMap::from([("settings".into(),root.join("Settings.jsonc")),("events".into(),root.join("Events.jsonc")),("official_events".into(),root.join("Events.official.jsonc"))]);
  let state=root.join("Data").join("shuffle.json");
  for (key,suffix) in [("output",".output.json"),("source",".source.json"),("volumes",".volumes.json"),("handoff",".handoff.json"),("bgm_policy",".bgm-policy.json"),("appearance",".appearance.json"),("port",".port.json")]{out.insert(key.into(),crate::background::sibling_path(&state,suffix));}
  out
@@ -28,7 +28,7 @@ fn validate(root:&Path,b:&Bundle)->Result<(),String>{
  if b.version!=1||!b.files.contains_key("settings")||b.files.keys().any(|k|!files(root).contains_key(k)){return Err("unsupported or incomplete settings bundle".into());}
  for (key,raw) in &b.files{match key.as_str(){
   "settings"=>{let temp=root.join(format!(".validate-{}.jsonc",uuid::Uuid::new_v4()));replace(&temp,raw)?;let result=crate::Config::load(&temp).map(|_|()).map_err(|e|e.to_string());let _=fs::remove_file(temp);result?;},
-  "events"=>{crate::catalog::Catalog::parse(raw)?;},
+  "events"|"official_events"=>{crate::catalog::Catalog::parse(raw)?;},
   "output"=>{let _:crate::OutputSettings=serde_json::from_str(raw).map_err(|e|e.to_string())?;},
   "source"=>{let _:crate::game_source::SourceConfig=serde_json::from_str(raw).map_err(|e|e.to_string())?;},
   "volumes"=>{let v:crate::volumes::Volumes=serde_json::from_str(raw).map_err(|e|e.to_string())?;if !v.valid(){return Err("invalid volumes".into());}},

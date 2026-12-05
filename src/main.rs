@@ -5,6 +5,7 @@ mod profiles;
 mod lifecycle;
 mod catalog;
 mod event_store;
+mod official_preset;
 mod game_source;
 mod rules;
 mod volumes;
@@ -227,6 +228,9 @@ async fn run_inputs(app: Arc<App>) {
     let url=format!("http://127.0.0.1:{}/api/status",app.config.server.api_manager_port);
     let mut reader=None;let mut reader_cert=None;let mut identity=game_source::MatchIdentity::default();let mut last_ok=Instant::now();
     let mut cursor=game_source::Cursor::default();
+    let discovery_path=app.config.paths.shuffle_state.parent().unwrap_or(std::path::Path::new(".")).join("DiscoveredEvents.json");
+    let mut discovered=official_preset::read_discoveries(&discovery_path);
+    let mut discovery_catalog:Option<std::sync::Arc<Catalog>>=None;let mut known=std::collections::HashSet::new();
     let mut tick=tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -238,6 +242,18 @@ async fn run_inputs(app: Arc<App>) {
         let (status,data,source_name)=if source.is_some(){match input{Some(i)=>(Some(i.status),i.data,Some(i.source)),None=>(None,None,None)}}else{
             let s=match client.get(&url).send().await{Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),_=>None};let name=s.as_ref().map(|_|"legacy_custom");(s,None,name)
         };
+        if let Some(d)=&data{
+          let c={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
+          if let Some(c)=c{
+            if discovery_catalog.as_ref().is_none_or(|old|!std::sync::Arc::ptr_eq(old,&c)){
+              known=c.events.values().filter_map(|d|d.trigger.as_ref().map(|t|t.event.clone())).collect();
+              // Do not list standard Riot events as newly discovered just because a custom profile omits them.
+              if let Ok(base)=Catalog::parse(official_preset::TEMPLATE){known.extend(base.events.values().filter_map(|d|d.trigger.as_ref().map(|t|t.event.clone())));}
+              discovery_catalog=Some(c);
+            }
+            if official_preset::discover(&mut discovered,d,&known){if let Err(e)=background::save_state(&discovered,&discovery_path){eprintln!("event discovery save: {e}");}}
+          }
+        }
         let mut triggers=Vec::new();let mut shared_session=None;
         let ending=status.as_ref().is_some_and(|s|s.lol.game_end_event_seen);
         if source.is_some(){if let Some(s)=&status{last_ok=Instant::now();shared_session=identity.observe(s,data.as_ref());}else if last_ok.elapsed()>Duration::from_secs(30){identity.expire();}

@@ -285,8 +285,8 @@ impl Launcher{
   let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if !root.is_absolute(){return Err("請選擇音效總目錄".into());}
   let port=self.port();if port<1024||port==8787||port==2999{return Err("請選擇未保留的 Port".into());}
   let probe=std::net::TcpListener::bind(("127.0.0.1",port))?;drop(probe);
-  let event_file=self.root.join("Events.jsonc");
-  if !event_file.exists(){let mut f=std::fs::OpenOptions::new().write(true).create_new(true).open(&event_file)?;f.write_all(include_str!("../Events.template.jsonc").as_bytes())?;}
+  let event_file=crate::official_preset::active_path(&self.root,&self.cfg);
+  crate::official_preset::ensure(&event_file)?;
   let catalog=crate::catalog::Catalog::load(&event_file)?;catalog.create_folders(&root)?;
   self.cfg["paths"]["events_file"]=json!(event_file);
   let default=string(&self.cfg["paths"]["bgm_default"]);
@@ -439,14 +439,16 @@ impl eframe::App for Launcher{
        if running{muted(ui,p,"修改總目錄前請停止引擎。");}
        if ui.button("開啟音效總目錄").clicked(){let path=PathBuf::from(string(&self.cfg["paths"]["event_root"]));if path.is_dir(){let _=Command::new("explorer.exe").arg(path).spawn();}}
       });
-      section(ui,p,"事件規則檔","Events.jsonc 位於 EXE 同一目錄；停止引擎後可匯入完整規則，原檔會備份。",|ui|{
-       let target=self.root.join("Events.jsonc");muted(ui,p,target.display().to_string());
+      section(ui,p,"事件規則檔","官方與自訂範本獨立保存；同一時間僅執行選定的規則檔。",|ui|{
+       let active=crate::official_preset::active_path(&self.root,&self.cfg);muted(ui,p,active.display().to_string());
+       let target=self.root.join("Events.jsonc");
        if ui.add_enabled(!running,egui::Button::new("匯入 Events.jsonc")).clicked(){
         if let Some(source)=rfd::FileDialog::new().add_filter("JSONC",&["jsonc","json"]).pick_file(){
-         self.status=match crate::event_store::import_document(&source,&target){Ok(n)=>format!("已匯入 {n} 個事件；原規則已備份"),Err(e)=>format!("匯入失敗：{e}")};
+         self.status=match crate::event_store::import_document(&source,&target){Ok(n)=>{self.cfg["launcher"]["rules_mode"]=json!("custom");self.asset_doc=None;format!("已匯入 {n} 個事件；已選擇自訂規則，原規則已備份")},Err(e)=>format!("匯入失敗：{e}")};
         }
        }
        if ui.button("開啟規則目錄").clicked(){let _=Command::new("explorer.exe").arg(&self.root).spawn();}
+       if ui.add_enabled(!running,egui::Button::new("建立所有事件音效資料夾")).clicked(){self.status=match crate::official_preset::ensure(&active).and_then(|_|crate::catalog::Catalog::load(&active)).and_then(|c|c.create_folders(&PathBuf::from(string(&self.cfg["paths"]["event_root"])))){Ok(ids)=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e};}
       });
       section(ui,p,"背景音樂資料夾","可獨立指定七種 BGM 路徑，留空使用音效總目錄下的預設資料夾。",|ui|{
        let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));ui.add_enabled_ui(!running,|ui|{
@@ -473,6 +475,32 @@ impl eframe::App for Launcher{
        if mode=="custom"{muted(ui,p,string(&self.cfg["source"]["manager_file"]));if ui.add_enabled(!running,egui::Button::new("選擇 Python 檔案")).clicked(){if let Some(p)=rfd::FileDialog::new().add_filter("Python",&["py","pyw"]).pick_file(){self.cfg["source"]["manager_file"]=json!(p);}}}
        let mut fallback=self.cfg["source"]["fallback_official"].as_bool().unwrap_or(true);toggle(ui,p,&mut fallback,"無法連線時回退官方 API");self.cfg["source"]["fallback_official"]=json!(fallback);
        if running{if primary(ui,p,"即時套用來源",true).clicked(){self.status=match self.api("/api/source",Some(&json!({"mode":mode,"fallback_official":fallback}))){Ok(_)=>"來源已套用".into(),Err(e)=>e};}if ui.button("重新讀取引擎設定").clicked(){self.sync_live();}}
+      });
+      section(ui,p,"事件規則範本","API 來源與音效規則分開；官方模式不用另外匯入 JSON。",|ui|{
+       let active=crate::official_preset::active_path(&self.root,&self.cfg);
+       let mut mode=if active.file_name().and_then(|s|s.to_str())==Some("Events.official.jsonc"){"official".to_owned()}else{"custom".to_owned()};
+       ui.add_enabled_ui(!running,|ui|{ui.radio_value(&mut mode,"official".into(),"官方基礎事件範本");ui.radio_value(&mut mode,"custom".into(),"自訂 Events.jsonc");});
+       self.cfg["launcher"]["rules_mode"]=json!(mode);
+       muted(ui,p,if mode=="official"{"官方範本：自動建目錄、放 MP3 即可，沒有音檔則略過。"}else{"自訂規則：匯入你自己的 Events.jsonc，不會覆蓋官方範本。"});
+       if ui.add_enabled(!running,egui::Button::new("套用範本並建立資料夾")).clicked(){
+        let path=crate::official_preset::active_path(&self.root,&self.cfg);
+        let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));
+        self.status=if !root.is_absolute(){"請先選擇音效總目錄".into()}else{match crate::official_preset::ensure(&path).and_then(|_|crate::catalog::Catalog::load(&path)).and_then(|c|c.create_folders(&root)){Ok(ids)=>{self.asset_doc=None;match self.save_ui(){Ok(())=>format!("已建立／確認 {} 個事件資料夾",ids.len()),Err(e)=>e}},Err(e)=>e}};
+       }
+      });
+      section(ui,p,"官方新事件探索","記錄新 EventName 與欄位型態，不記錄玩家名稱或原始值。停止引擎後可加入目前規則。",|ui|{
+       let found=crate::official_preset::read_discoveries(&crate::official_preset::discoveries_path(&self.root));
+       if found.is_empty(){muted(ui,p,"尚未發現未收錄的事件。");}
+       let path=crate::official_preset::active_path(&self.root,&self.cfg);
+       let existing=crate::catalog::Catalog::load(&path).ok();
+       for (name,fields) in found{
+        ui.label(egui::RichText::new(&name).strong());muted(ui,p,fields.iter().map(|(k,v)|format!("{k}: {v}")).collect::<Vec<_>>().join(" · "));
+        let mapped=existing.as_ref().is_some_and(|c|c.events.values().any(|d|d.trigger.as_ref().is_some_and(|t|t.event==name)));
+        if ui.add_enabled(!running&&!mapped,egui::Button::new(if mapped{"已加入"}else{"建立事件及資料夾"})).clicked(){
+         let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));
+         self.status=if !root.is_absolute(){"請先選擇音效總目錄".into()}else{match crate::official_preset::add_discovered(&path,&root,&name){Ok(id)=>{self.asset_doc=None;format!("已新增 {id}")},Err(e)=>e}};
+        }
+       }
       });
      },
      Page::Output=>{
