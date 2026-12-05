@@ -267,7 +267,7 @@ function bindGain(range,out,edit,read){
 function syncUnifiedGains(){for(const n of document.querySelectorAll('[data-gain]')){if(document.activeElement===n||n.matches(':active')||n._out?.contains(document.activeElement))continue;const v=n._read?.();if(v!=null){n.value=v;n._out.textContent=Math.round(v)+'%';}}}
 function detailGroup(name,rows,host,set){const d=el('details');d.className='unifiedGroup';d.open=set.has(name);d.append(el('summary',name+' · '+rows.length+' 個事件'));d.ontoggle=()=>{if(d.open)set.add(name);else set.delete(name);};host.append(d);return d;}
 function titleOf(e){return e.display_name+(e.priority?' · Level '+e.priority:'');}
-function renderUnified(){if(!unifiedModel)return;const host=$('unifiedCards'),res=$('unifiedResources');host.replaceChildren();res.replaceChildren();const filter=$('unifiedSearch').value.toLowerCase();$('manualNotice').textContent=unifiedModel.manual_v3?'V3 手動測試模式：自動遊戲事件尚未啟用。':'';
+function renderUnified(){if(!unifiedModel)return;const host=$('unifiedCards'),res=$('unifiedResources');host.replaceChildren();res.replaceChildren();const filter=$('unifiedSearch').value.toLowerCase();$('manualNotice').textContent=unifiedModel.experimental_v3_live?'V3 自動事件測試模式（Custom 來源）。':unifiedModel.manual_v3?'V3 手動測試模式：自動遊戲事件尚未啟用。':'';
  const rows=unifiedModel.model.events||[];
  for(const [name,events] of grouped(rows,filter)){
   const d=detailGroup(name,events,host,openGroups);if(filter)d.open=true;

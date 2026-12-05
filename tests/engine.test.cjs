@@ -149,3 +149,39 @@ test('V3 manual mode still follows custom game lifecycle for full-game BGM',{tim
   await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
  }
 });
+
+test('V3 live ChampionKill reaches real mixer and ducks BGM without /player or economy',{timeout:45000},async()=>{
+ const dir=await fs.mkdtemp(path.join(os.tmpdir(),'lol-v3-live-'));const repo=process.cwd(),music=path.join(dir,'music'),sounds=path.join(dir,'sounds'),conf=path.join(dir,'config.json');
+ let child,api,probe,childError;let records=[];let game={in_game:false,session_id:1,game_end_event_seen:false,reconnect_pending:false,game_time:null};
+ try{
+  await fs.mkdir(music);await fs.mkdir(sounds);await fs.writeFile(path.join(music,'bgm.mp3'),'fixture, no output client connected');await fs.writeFile(path.join(sounds,'solo.mp3'),'fixture, no output client connected');await fs.writeFile(path.join(dir,'game.cfg'),'MusicVolume=0.6\n');
+  const eq=(v,x)=>({op:'eq',args:[{var:v},x]});
+  const rule={rule_schema:{version:3},champion_gender:[{Id:'Aatrox',Name_EN:'Aatrox',Gender:'Male'}],parameters:{kill:{SOUND_PRIORITY:{SOLO_KILL:1}},sound:{SOUNDS:{SOLO_KILL:{file:'solo.mp3',volume:100}}}},audio_pools:{SOLO:{selection:'fixed',sound_keys:['SOLO_KILL']}},events:{SOLO_KILL:{enabled:true,channel:'main',display_name:'Solo kill',priority:{ref:'parameters.kill.SOUND_PRIORITY.SOLO_KILL'},audio:{select:'by_confirmed_self_champion',female:{ref:'audio_pools.SOLO'},non_female:{ref:'audio_pools.SOLO'}}}},state_rules:{initial:{}},dispatch_rules:{ChampionKill:{ordered:[{if:{op:'and',args:[eq('event.actor_relation','self'),{op:'eq',args:[{op:'len',args:[{var:'event.assisters'}]},0]}]},then:[{action:'request_event',event:'SOLO_KILL'}]}]}},priority_rules:{admission_order:[{when:{op:'not',args:[{var:'main.active'}]},result:'play'}]}};
+  await fs.writeFile(path.join(dir,'Events.jsonc'),JSON.stringify(rule));
+  api=http.createServer((req,res)=>{
+   res.setHeader('Content-Type','application/json');const u=new URL(req.url,'http://localhost');
+   const data={gameData:{gameTime:game.game_time},activePlayer:{riotId:'Test#1'},allPlayers:[{riotId:'Test#1',rawChampionName:'game_character_displayname_Aatrox',team:'ORDER'}],events:{Events:[{EventName:'GameStart',EventID:0,EventTime:0},...records.map(r=>r.event)]}};
+   if(u.pathname==='/api/status')res.end(JSON.stringify({manager:{instance_id:'v3-test'},lol:game}));
+   else if(u.pathname==='/api/cache/allgamedata')res.end(JSON.stringify({session_id:game.session_id,cache:{ok:true,age_ms:0,data}}));
+   else if(u.pathname==='/api/events')res.end(JSON.stringify({ok:true,manager_instance_id:'v3-test',session_id:game.session_id,session_changed:false,overflowed:false,newest_available_seq:records.length,events:records.filter(r=>r.seq>Number(u.searchParams.get('after_seq')||0))}));
+   else{res.statusCode=503;res.end('{}');}
+  });
+  const apiPort=await listen(api);probe=http.createServer();const port=await listen(probe);await close(probe);
+  await fs.writeFile(conf,JSON.stringify({paths:{sound_player_html:path.join(repo,'web','Sound_Player.html'),sound_manager_html:path.join(repo,'web','Sound_Manager.html'),bgm_default:'music',lol_game_cfg:'game.cfg',shuffle_state:'state.json',event_root:'sounds',events_file:'Events.jsonc'},source:{mode:'custom',fallback_official:false},output:{obs:true,native:false},server:{port,api_manager_port:apiPort},background:{volume_scale:'fraction',fade_in_ms:150,fade_out_ms:150,duck_in_ms:100,duck_out_ms:100}}));
+  const exe=process.env.ENGINE_EXE||path.join(repo,'target','x86_64-pc-windows-msvc','release','LOL_Sound_Engine.exe');child=spawn(exe,['--config',conf,'--v3-live'],{stdio:'inherit'});child.on('error',e=>childError=e);
+  const base='http://127.0.0.1:'+port;async function get(p){if(childError)throw childError;const r=await fetch(base+p,{signal:AbortSignal.timeout(2000)});assert.equal(r.status,200);return r.json();}
+  const status=()=>get('/api/background-preview');
+  await eventually(async()=>{const s=await status();return s.api_connected&&!s.active;});
+  assert.equal((await get('/api/health')).automatic_rules,true);assert.equal((await get('/api/health')).manual_v3,false);
+  game={...game,in_game:true,game_time:10};await eventually(async()=>{const s=await status();return s.active&&s.track_id&&s.gain===0.6;});
+  await eventually(async()=>{const s=await fs.readFile(path.join(dir,'engine.log'),'utf8');return s.includes('MATCH_START')&&s.includes('EVENTS_READY_ECONOMY_UNAVAILABLE');});
+  game={...game,game_time:11};records=[{seq:1,session_id:1,historical:false,event:{EventName:'ChampionKill',EventID:1,EventTime:11,KillerName:'Test#1',Assisters:[]}}];
+  const played=await eventually(async()=>{const s=await status();return s.event_decks.some(d=>d.name==='SOLO_KILL')&&Math.abs(s.gain-0.12)<0.001?s:null;});
+  assert.equal(played.event_decks.length,1);await sleep(1200);assert.equal((await status()).event_decks[0].id,played.event_decks[0].id);
+  const log=await fs.readFile(path.join(dir,'engine.log'),'utf8');assert.ok(log.includes('PLAY_ACCEPTED'));assert.ok(!log.includes('Test#1'));
+  game={...game,game_end_event_seen:true};await eventually(async()=>{const s=await status();return !s.active&&s.gain===0&&s.event_decks.length===0;});
+ }finally{
+  if(child&&child.pid&&child.exitCode===null){const exited=new Promise(r=>child.once('exit',r));child.kill();await Promise.race([exited,sleep(3000)]);}
+  if(api){api.closeAllConnections();await close(api);}if(probe)await close(probe);await fs.rm(dir,{recursive:true,force:true,maxRetries:5,retryDelay:200});
+ }
+});

@@ -28,34 +28,37 @@ impl Reader{
  }
  /// Read the actual API Manager contract, keeping the event cursor bound to its
  /// instance and session. Never consume records from a different session.
- pub async fn v3_extras(&mut self,port:u16,status:&ApiStatus)->Option<crate::v3_context::Extras>{
-  if !status.lol.in_game||status.lol.reconnect_pending{return None;}
+ pub async fn v3_extras(&mut self,port:u16,status:&ApiStatus)->Result<crate::v3_context::Extras,String>{
+  if !status.lol.in_game||status.lol.reconnect_pending{return Err("WAIT_MATCH".into());}
   let base=format!("http://127.0.0.1:{port}");
-  let economy=self.local.get(format!("{base}/api/economy")).send().await.ok()?.error_for_status().ok()?.json::<Value>().await.ok()?;
-  if !crate::v3_context::economy_identity(&economy,status){return None;}
+  // Missing economy must not prevent independent kills and structure events.
+  let economy=match self.local.get(format!("{base}/api/economy")).send().await{
+   Ok(r)=>match r.error_for_status(){Ok(r)=>r.json::<Value>().await.ok().filter(|e|crate::v3_context::economy_identity(e,status)).unwrap_or(Value::Null),Err(_)=>Value::Null},Err(_)=>Value::Null
+  };
   let initial=self.v3_cursor.as_ref().is_none_or(|(instance,session,_)|instance!=&status.manager.instance_id||*session!=status.lol.session_id);
-  let mut seq=if initial{0}else{self.v3_cursor.as_ref()?.2};let mut records=Vec::new();
+  let mut seq=if initial{0}else{self.v3_cursor.as_ref().ok_or("CURSOR_MISSING")?.2};let mut records=Vec::new();
   for _ in 0..32{
-   let response=self.local.get(format!("{base}/api/events")).query(&[("after_seq",seq.to_string()),("session_id",status.lol.session_id.to_string()),("limit","200".into()),("include_historical","1".into()),("wait_ms","0".into())]).send().await.ok()?.error_for_status().ok()?.json::<Value>().await.ok()?;
-   if response["ok"]!=true||response["session_changed"]!=false||response["manager_instance_id"].as_str()!=Some(status.manager.instance_id.as_str())||response["session_id"].as_u64()!=Some(status.lol.session_id){return None;}
-   if response["overflowed"]==true{
-    // Reconstruct historical state from allgamedata on the next pass, never
-    // pretend missed records are fresh and replay them.
-    self.v3_cursor=None;return None;
-   }
-   let events=response["events"].as_array()?;let mut previous=seq;
+   let response=self.local.get(format!("{base}/api/events")).query(&[("after_seq",seq.to_string()),("session_id",status.lol.session_id.to_string()),("limit","200".into()),("include_historical","1".into()),("wait_ms","0".into())]).send().await.map_err(|_|"EVENTS_CONNECT_FAILED")?.error_for_status().map_err(|_|"EVENTS_HTTP_FAILED")?.json::<Value>().await.map_err(|_|"EVENTS_INVALID_JSON")?;
+   if response["ok"]!=true||response["session_changed"]!=false||response["manager_instance_id"].as_str()!=Some(status.manager.instance_id.as_str())||response["session_id"].as_u64()!=Some(status.lol.session_id){return Err("EVENTS_SESSION_MISMATCH".into());}
+   if response["overflowed"]==true{self.v3_cursor=None;return Err("EVENTS_OVERFLOW_RESYNC".into());}
+   let events=response["events"].as_array().ok_or("EVENTS_MISSING_ARRAY")?;let mut previous=seq;
    for record in events{
-    let n=record["seq"].as_u64()?;
-    if n<=previous||record["session_id"].as_u64()!=Some(status.lol.session_id)||!record["event"].is_object(){return None;}
-    previous=n;let mut row=record.clone();if initial{row["historical"]=json!(true);}records.push(row);
+    let n=record["seq"].as_u64().ok_or("EVENTS_INVALID_SEQUENCE")?;
+    if n<=previous||record["session_id"].as_u64()!=Some(status.lol.session_id)||!record["event"].is_object(){return Err("EVENTS_INVALID_RECORD".into());}
+    previous=n;let mut row=record.clone();
+    if initial{
+     let fresh=record["event"]["EventTime"].as_f64().zip(status.lol.game_time).is_some_and(|(t,now)|now>=t&&now-t<=3.);
+     if !fresh{row["historical"]=json!(true);}
+    }
+    records.push(row);
    }
    seq=previous;
-   if events.is_empty()||seq>=response["newest_available_seq"].as_u64()?{
+   if events.is_empty()||seq>=response["newest_available_seq"].as_u64().ok_or("EVENTS_MISSING_CURSOR")?{
     self.v3_cursor=Some((status.manager.instance_id.clone(),status.lol.session_id,seq));
-    return Some(crate::v3_context::Extras{economy,records,initial});
+    return Ok(crate::v3_context::Extras{economy,records,initial});
    }
   }
-  None
+  Err("EVENTS_PAGE_LIMIT".into())
  }
  pub async fn poll(&mut self,c:&SourceConfig,port:u16)->Option<Input>{
   if c.mode==SourceMode::Custom{

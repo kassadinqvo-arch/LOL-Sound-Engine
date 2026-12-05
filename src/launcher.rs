@@ -468,8 +468,9 @@ impl Launcher{
   crate::background::save_state(&self.cfg["output"],&crate::background::sibling_path(&shuffle,".output.json"))?;
   crate::background::save_state(&self.cfg["source"],&crate::background::sibling_path(&shuffle,".source.json"))?;
   crate::Config::load(&self.path)?;
-  let log=std::fs::File::create(self.root.join("Data").join("engine.log"))?;
-  let mut command=Command::new(std::env::current_exe()?);command.arg("--config").arg(&self.path);if manual{command.arg("--manual-v3");}self.child.set(command.stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn()?,port);
+  let log=std::fs::File::create(self.root.join("Data").join("engine.stderr.log"))?;
+  let live=manual&&self.cfg["source"]["mode"]=="custom";
+  let mut command=Command::new(std::env::current_exe()?);command.arg("--config").arg(&self.path);if live{command.arg("--v3-live");}else if manual{command.arg("--manual-v3");}self.child.set(command.stdout(Stdio::from(log.try_clone()?)).stderr(Stdio::from(log)).spawn()?,port);
   self.ready=false;self.master_dirty=false;self.started_at=Some(Instant::now());self.next_probe=Instant::now();
   Ok(())
  }
@@ -815,7 +816,7 @@ fn event_title(row:&Value)->String{
 }
 fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::path::Path,volumes:&crate::volumes::Volumes,editable:bool,playing:Option<(&str,&str)>,ready:bool,snapshot:&Value)->Option<ControlAction>{
  let mut action=None;
- if doc["preview_only"]==true{muted(ui,p,"自動事件播放尚未接入；個別音量可保存，試聽不觸發 MAIN／EXCEPTION。");}
+ if doc["preview_only"]==true{muted(ui,p,"V3 自訂規則：Custom 來源啟用自動事件測試引擎；試聽不觸發正式仲裁。");}
  if let Some(e)=doc["error"].as_str(){ui.label(egui::RichText::new(e).color(rgb(233,140,115)));return None;}
  let Some(rows)=doc["inspection"]["events"].as_array()else{return None;};
  for (group,rows) in group_rows(rows,filter){

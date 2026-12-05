@@ -13,6 +13,7 @@ mod v3_rules;
 mod v3_context;
 mod v3_audio;
 mod v3_runtime;
+mod engine_diagnostics;
 mod game_source;
 mod rules;
 mod volumes;
@@ -253,6 +254,7 @@ async fn run_inputs(app: Arc<App>) {
     let discovery_path=app.config.paths.shuffle_state.parent().unwrap_or(std::path::Path::new(".")).join("DiscoveredEvents.json");
     let mut discovered=official_preset::read_discoveries(&discovery_path);
     let mut discovery_catalog:Option<std::sync::Arc<Catalog>>=None;let mut known=std::collections::HashSet::new();
+    let mut v3_status=String::new();
     let mut tick=tokio::time::interval(Duration::from_millis(500));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
@@ -264,7 +266,16 @@ async fn run_inputs(app: Arc<App>) {
         let (status,data,source_name)=if source.is_some(){match input{Some(i)=>(Some(i.status),i.data,Some(i.source)),None=>(None,None,None)}}else{
             let s=match client.get(&url).send().await{Ok(r) if r.status().is_success()=>r.json::<ApiStatus>().await.ok(),_=>None};let name=s.as_ref().map(|_|"legacy_custom");(s,None,name)
         };
-        let extras=if app.v3_live&&source_name==Some("custom"){if let (Some(c),Some(r),Some(s),Some(_))=(&source,&mut reader,&status,&data){let port=c.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port);r.v3_extras(port,s).await}else{None}}else{None};
+        let (extras,input_state)=if app.v3_live{
+            if source_name!=Some("custom"){(None,"WAIT_CUSTOM_SOURCE".to_owned())}
+            else if let (Some(c),Some(r),Some(s),Some(_))=(&source,&mut reader,&status,&data){
+                let port=c.manager_file.as_deref().and_then(game_source::discover_port).unwrap_or(app.config.server.api_manager_port);
+                if !s.lol.in_game||s.lol.reconnect_pending{(None,"WAIT_MATCH".to_owned())}else{
+                 match r.v3_extras(port,s).await{Ok(e)=>{let state=if e.economy.is_null(){"EVENTS_READY_ECONOMY_UNAVAILABLE"}else{"EVENTS_READY"};(Some(e),state.to_owned())},Err(e)=>(None,e)}
+                }
+            }else{(None,if status.as_ref().is_some_and(|s|!s.lol.in_game){"WAIT_MATCH"}else{"WAIT_PLAYER_CACHE"}.to_owned())}
+        }else{(None,"".to_owned())};
+        if app.v3_live&&input_state!=v3_status{engine_diagnostics::write(&app,"INPUT",json!({"status":input_state,"source":source_name}));v3_status=input_state;}
         if !app.manual_v3{if let Some(d)=&data{
           let c={app.event_store.lock().await.as_mut().map(|s|s.refresh())};
           if let Some(c)=c{
@@ -564,7 +575,7 @@ async fn control_model(State(app):State<Arc<App>>)->Response{
  let doc={let mut lock=app.event_store.lock().await;let Some(store)=lock.as_mut()else{return StatusCode::NOT_FOUND.into_response()};store.document()};
  if doc["error"].is_string(){return (StatusCode::CONFLICT,Json(json!({"error":doc["error"]}))).into_response();}
  let model=if app.manual_v3{rule_inspect::inspect(&doc["parsed"],root)}else{rule_inspect::inspect_basic(&doc["parsed"],root)};
- match model{Ok(mut model)=>{if let Some(rows)=model["events"].as_array_mut(){for row in rows{if let Some(pools)=row["pools"].as_array_mut(){for pool in pools{if let Some(files)=pool["files"].as_array_mut(){for file in files{let key=file["path"].as_str().and_then(|p|volumes::file_key(root,std::path::Path::new(p)));file["volume_key"]=json!(key);}}}}}}Json(json!({"model":model,"manual_v3":app.manual_v3})).into_response()},Err(e)=>(StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()}
+ match model{Ok(mut model)=>{if let Some(rows)=model["events"].as_array_mut(){for row in rows{if let Some(pools)=row["pools"].as_array_mut(){for pool in pools{if let Some(files)=pool["files"].as_array_mut(){for file in files{let key=file["path"].as_str().and_then(|p|volumes::file_key(root,std::path::Path::new(p)));file["volume_key"]=json!(key);}}}}}}Json(json!({"model":model,"manual_v3":app.manual_v3,"experimental_v3_live":app.v3_live})).into_response()},Err(e)=>(StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()}
 }
 #[derive(Deserialize)]#[serde(deny_unknown_fields)]
 struct FolderEdit{event:String,pool:String,reset:bool}
@@ -593,7 +604,7 @@ async fn choose_folder(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):J
  }
 }
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
-    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"manual_v3":app.manual_v3,"automatic_rules":!app.manual_v3,"experimental_v3_live":app.v3_live,"port":app.port(),"pid":std::process::id()}))
+    Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"manual_v3":app.manual_v3&&!app.v3_live,"automatic_rules":!app.manual_v3||app.v3_live,"experimental_v3_live":app.v3_live,"port":app.port(),"pid":std::process::id()}))
 }
 async fn status(State(app):State<Arc<App>>)->Json<Snapshot>{Json(app.runtime.lock().await.snap.clone())}
 async fn player(State(app):State<Arc<App>>)->Response { html_file(&app.config.paths.sound_player_html,include_str!("../web/Sound_Player.html")).await }
@@ -1023,6 +1034,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let source_path=background::sibling_path(&config.paths.shuffle_state,".source.json");
     let source_config=std::fs::read_to_string(&source_path).ok().and_then(|s|serde_json::from_str::<game_source::SourceConfig>(&s).ok()).or_else(||config.source.clone());
     let app=Arc::new(App{config,live_port:AtomicU16::new(port),port_path,port_lock:Mutex::new(()),listener_tx,source_path,source_config:Mutex::new(source_config),rules:Mutex::new(rules::Rules::default()),rule_dispatch:Mutex::new(()),pool_state_path,volume_path,appearance_lock:Mutex::new(()),bgm_policy_path,resources:Arc::new(std::sync::Mutex::new(resources::Resources::default())),runtime:Mutex::new(Runtime{snap,bag,bgm_policy,last_config:None,next_retry:Instant::now(),mixer:Mixer::default(),journal:Journal::default(),pending_cross:None,pool_state,volumes,delayed:delayed::Delayed::default(),last_sync:Instant::now(),preview_obs:None,preview_windows:None}),updates,player:Mutex::new(()),shutdown,event_store:Mutex::new(store),manual_v3,v3_live,v3:Mutex::new(v3_runtime::Engine::default()),obs_on:AtomicBool::new(output.obs),native_on:AtomicBool::new(output.native),native_ready:AtomicBool::new(false),output_path,output_lock:Mutex::new(()),native_device:std::sync::Mutex::new(output.device),native_status:std::sync::Mutex::new(String::new())});
+    engine_diagnostics::write(&app,"START",json!({"mode":if app.v3_live{"V3_LIVE_PREVIEW"}else if app.manual_v3{"V3_MANUAL"}else{"OFFICIAL_RULES"},"port":port,"api_manager_port":app.config.server.api_manager_port,"native":app.native_on.load(Ordering::Acquire),"obs":app.obs_on.load(Ordering::Acquire)}));
     #[cfg(windows)] {native_audio::spawn(app.clone());native_audio::spawn_preview(app.clone());}
     // Background music depends on game lifecycle, not V3 event-rule readiness.
     tokio::spawn(run_inputs(app.clone()));

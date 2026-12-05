@@ -20,11 +20,12 @@ impl Engine{
   c
  }
  fn play(&mut self,app:&App,rt:&mut Runtime,doc:&Value,mut ctx:Value,event:&str,execution:bool)->bool{
-  if !app.obs_on.load(Ordering::Acquire)&&!app.native_on.load(Ordering::Acquire){return false;}
+  let reject=|reason:&str|{crate::engine_diagnostics::write(app,"REJECT",json!({"event":event,"reason":reason}));false};
+  if !app.obs_on.load(Ordering::Acquire)&&!app.native_on.load(Ordering::Acquire){return reject("OUTPUTS_DISABLED");}
   let Some(root)=app.config.paths.event_root.as_ref()else{return false};
-  if ctx["player"]["champion_ready"]!=true&&doc["events"][event]["channel"]=="main"&&matches!(event,"KILL"|"FEMALE_KILL"|"SOLO_KILL"){return false;}
-  if event=="KILL"&&ctx["player"]["is_female"]!=false{return false;}
-  let prepared=match v3_audio::prepare(doc,&ctx,root,event,&rt.pool_state){Ok(v)=>v,Err(_)=>return false};
+  if ctx["player"]["champion_ready"]!=true&&doc["events"][event]["channel"]=="main"&&matches!(event,"KILL"|"FEMALE_KILL"|"SOLO_KILL"){return reject("CHAMPION_UNKNOWN");}
+  if event=="KILL"&&ctx["player"]["is_female"]!=false{return reject("CHAMPION_VARIANT");}
+  let prepared=match v3_audio::prepare(doc,&ctx,root,event,&rt.pool_state){Ok(v)=>v,Err(_)=>return reject("ASSET_POOL_UNAVAILABLE")};
   let kind=doc["events"][event]["transition"].as_str().unwrap_or("");
   let priority=prepared.priority;
   if prepared.channel==Channel::Exception{
@@ -40,8 +41,8 @@ impl Engine{
   ctx=self.context(rt,doc,ctx);
   ctx["incoming"]=json!({"id":event,"priority":priority,"owns_delay_token":execution});
   let admission=crate::v3_rules::admit(doc,&ctx);
-  if admission==Admission::Drop{return false;}
-  if !execution&&self.pending.as_ref().is_some_and(|p|p.priority>=priority){return false;}
+  if admission==Admission::Drop{return reject("PRIORITY_OR_LOCK");}
+  if !execution&&self.pending.as_ref().is_some_and(|p|p.priority>=priority){return reject("PENDING_HIGHER_OR_EQUAL");}
   let old_id=ctx["main"]["playback_id"].as_str().map(str::to_owned);
   let old_profile=ctx["main"]["profile"].as_object().map(|_|&ctx["main"]["profile"]);
   let old_pos=(ctx["main"]["position"].as_f64().unwrap_or(0.)*1000.) as u64;
@@ -56,7 +57,7 @@ impl Engine{
     (sec*1000.).round() as u64
    };
    if kind=="level6_grace"{if let (Some(id),Some((_,Some((cut,fade)))))=(old_id.as_ref(),v3_audio::level6_grace(doc,old_profile,new_profile.as_ref(),ctx["main"]["state"]=="PLAYING",old_pos,old_dur)){rt.mixer.schedule_release(id,cut,fade);}}
-   if delay>0{self.pending=Some(Pending{event:event.into(),ctx,due:Instant::now()+Duration::from_millis(delay),kind:kind.into(),priority});return true;}
+   if delay>0{crate::engine_diagnostics::write(app,"DELAY",json!({"event":event,"delay_ms":delay}));self.pending=Some(Pending{event:event.into(),ctx,due:Instant::now()+Duration::from_millis(delay),kind:kind.into(),priority});return true;}
   }
   self.pending=None;rt.mixer.cancel_release();
   let id=if kind=="elder_timed"{
@@ -74,12 +75,15 @@ impl Engine{
   if let Some(b)=p.pool_state.bags.get(&p.namespace){rt.pool_state.bags.insert(p.namespace.clone(),b.clone());}
   if let Some(c)=p.pool_state.cursors.get(&p.namespace){rt.pool_state.cursors.insert(p.namespace.clone(),*c);}
   if let Err(e)=crate::background::save_state(&rt.pool_state,&app.pool_state_path){eprintln!("V3 pool save: {e}");}
+  crate::engine_diagnostics::write(app,"PLAY_ACCEPTED",json!({"event":p.event,"priority":p.priority,"channel":if p.channel==Channel::Main{"main"}else{"exception"}}));
   self.owners.insert(id.clone(),Owner{event:p.event,key:p.key,priority:p.priority});
   rt.journal.register(&id);app.sync_events(rt);app.publish(rt);
+  crate::engine_diagnostics::write(app,"MIXER",json!({"background_gain":rt.snap.gain,"active_decks":rt.snap.event_decks.len()}));
  }
  fn dispatch(&mut self,app:&App,rt:&mut Runtime,doc:&Value,ctx:Value,session:&str,source:&str,key:Option<&str>,historical:bool){
   let ctx=self.context(rt,doc,ctx);
-  let candidates=match self.dispatch.dispatch(doc,ctx.clone(),session,source,key,historical){Ok(v)=>v,Err(e)=>{eprintln!("V3 rule failed: {e}");return}};
+  let candidates=match self.dispatch.dispatch(doc,ctx.clone(),session,source,key,historical){Ok(v)=>v,Err(_)=>{crate::engine_diagnostics::write(app,"DISPATCH_ERROR",json!({"source":source}));return}};
+  if !historical&&doc["dispatch_rules"].get(source).is_some(){crate::engine_diagnostics::write(app,"EVENT",json!({"source":source,"actor_relation":ctx["event"]["actor_relation"],"champion_ready":ctx["player"]["champion_ready"],"candidates":candidates.iter().map(|c|&c.id).collect::<Vec<_>>()}));}
   // Exception attempts precede MAIN; highest matching MAIN wins the same event.
   for c in candidates.iter().filter(|c|c.channel=="exception"){self.play(app,rt,doc,ctx.clone(),&c.id,false);}
   let mut main:Vec<_>=candidates.iter().filter(|c|c.channel=="main").collect();
@@ -91,13 +95,13 @@ pub async fn clear(app:&Arc<App>){let mut v=app.v3.lock().await;let mut rt=app.r
 pub async fn observe(app:&Arc<App>,session:&str,data:&Value,status:&crate::background::ApiStatus,extras:Extras){
  let _dispatch=app.rule_dispatch.lock().await;
  let doc={let mut store=app.event_store.lock().await;let Some(s)=store.as_mut()else{return};let d=s.document();if !d["error"].is_null(){return;}d["parsed"].clone()};
- if !crate::rule_inspect::is_v3(&doc){return;}
+ if !crate::rule_inspect::is_v3(&doc){crate::engine_diagnostics::write(app,"RULE_ERROR",json!({"reason":"NOT_V3"}));return;}
  let mut v=app.v3.lock().await;let mut rt=app.runtime.lock().await;
  if rt.snap.session.as_deref()!=Some(session)||!rt.snap.active{return;}
  if v.session.as_deref()!=Some(session)||extras.initial{
   let same=v.session.as_deref()==Some(session);
   if !same{*v=Engine::default();v.session=Some(session.into());}
-  if !same{if v.dispatch.reset(&doc,session).is_err(){return;}}
+  if !same{if v.dispatch.reset(&doc,session).is_err(){crate::engine_diagnostics::write(app,"RULE_ERROR",json!({"reason":"INITIAL_STATE_MISSING"}));return;}crate::engine_diagnostics::write(app,"MATCH_START",json!({"events":doc["events"].as_object().map_or(0,|m|m.len())}));}
  }
  if v.doc.as_ref().is_some_and(|old|old!=&doc){v.pending=None;rt.mixer.cancel_release();}
  v.doc=Some(doc.clone());v.last=Some(Instant::now());
