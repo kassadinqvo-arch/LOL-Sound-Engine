@@ -178,7 +178,7 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hw
  Ok(tray)
 }
 struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>,appearance:Option<Appearance>}
-struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,asset_id:String,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
+struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,asset_id:String,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 fn string(v:&Value)->String{v.as_str().unwrap_or("").to_owned()}
 impl Launcher{
  fn port(&self)->u16{self.cfg["server"]["port"].as_u64().and_then(|n|u16::try_from(n).ok()).unwrap_or(18787)}
@@ -344,7 +344,7 @@ fn title_bar(ctx:&egui::Context,p:Palette){
    let b=ui.interact(rr,egui::Id::new(("caption",i)),egui::Sense::click()).on_hover_text(*label);
    if b.hovered(){ui.painter().rect_filled(rr,egui::CornerRadius::same(6),if i==2{rgb(164,49,65)}else{p.selected});}
    let c=rr.center();let s=egui::Stroke::new(1.4,p.text);let point=|x:f32,y:f32|c+egui::vec2(x,y);
-   match i{0=>{ui.painter().line_segment([point(-5.,1.),point(5.,1.)],s);},1=>{ui.painter().rect_stroke(egui::Rect::from_center_size(c,egui::vec2(10.,9.)),egui::CornerRadius::same(0),s,egui::StrokeKind::Inside);},_=>{ui.painter().line_segment([point(-5.,-5.),point(5.,5.)],s);ui.painter().line_segment([point(5.,-5.),point(-5.,5.)],s);}}
+   match i{0=>{ui.painter().line_segment([point(-5.,1.),point(5.,1.)],s);},1=>{if max{let rear=egui::Rect::from_center_size(c+egui::vec2(1.5,-1.5),egui::vec2(8.,8.));let front=egui::Rect::from_center_size(c+egui::vec2(-1.5,1.5),egui::vec2(8.,8.));ui.painter().rect_stroke(rear,egui::CornerRadius::ZERO,s,egui::StrokeKind::Inside);ui.painter().rect_filled(front,egui::CornerRadius::ZERO,if b.hovered(){p.selected}else{p.bg});ui.painter().rect_stroke(front,egui::CornerRadius::ZERO,s,egui::StrokeKind::Inside);}else{ui.painter().rect_stroke(egui::Rect::from_center_size(c,egui::vec2(10.,9.)),egui::CornerRadius::ZERO,s,egui::StrokeKind::Inside);}},_=>{ui.painter().line_segment([point(-5.,-5.),point(5.,5.)],s);ui.painter().line_segment([point(5.,-5.),point(-5.,5.)],s);}}
    if b.clicked(){ctx.send_viewport_cmd(match i{0=>egui::ViewportCommand::Minimized(true),1=>egui::ViewportCommand::Maximized(!max),_=>egui::ViewportCommand::Close});}
   }
  });
@@ -378,11 +378,11 @@ impl eframe::App for Launcher{
   if self.child.reap(){self.master=None;self.master_dirty=false;self.ready=false;self.open_when_ready=false;self.status=self.failure_text();}
   self.probe(ctx);
   ctx.request_repaint_after(Duration::from_millis(350));
-  let acrylic=(self.appearance.acrylic,self.light);
-  if self.acrylic_attempt!=Some(acrylic){self.acrylic_attempt=Some(acrylic);match crate::native_appearance::acrylic(frame,acrylic.0,acrylic.1){Ok(())=>self.acrylic_active=acrylic.0,Err(e)=>{self.acrylic_active=false;if acrylic.0{self.status=e;}}}}
+  let acrylic=(self.appearance.acrylic,self.light,self.custom_title);
+  if self.acrylic_attempt!=Some(acrylic){self.acrylic_attempt=Some(acrylic);match crate::native_appearance::acrylic(frame,acrylic.0,acrylic.1,acrylic.2){Ok(())=>self.acrylic_active=acrylic.0,Err(e)=>{self.acrylic_active=false;if acrylic.0{self.status=e;}}}}
   self.images.pause(ctx.input(|i|i.viewport().minimized==Some(true)));
   let p=self.palette();p.style(ctx,self.light);
-  if self.custom_title{title_bar(ctx,p);}
+  if self.custom_title{let mut caption=Palette::new(self.light,self.preset);caption.accent=p.accent;title_bar(ctx,caption);}
   egui::SidePanel::left("navigation").exact_width(205.).resizable(false).frame(egui::Frame::new().fill(p.side).inner_margin(egui::Margin::same(17))).show(ctx,|ui|{
    brand(ui,p);ui.add_space(22.);muted(ui,p,"管理中心");
    for (page,name) in [(Page::Overview,"總覽"),(Page::Paths,"音效資源"),(Page::Source,"事件來源"),(Page::Output,"音訊輸出"),(Page::Appearance,"外觀設定"),(Page::Advanced,"進階設定")]{if navigation(ui,p,page,name,self.page==page){self.page=page;if matches!(page,Page::Source|Page::Output){self.sync_live();}}}

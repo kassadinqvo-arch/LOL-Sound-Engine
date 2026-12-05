@@ -9,12 +9,21 @@ extern "system"{
  fn DwmExtendFrameIntoClientArea(hwnd:*mut c_void,margins:*const Margins)->i32;
 }
 #[repr(C)]struct Margins{left:i32,right:i32,top:i32,bottom:i32}
-pub fn acrylic(frame:&eframe::Frame,enabled:bool,light:bool)->Result<(),String>{
+pub fn acrylic(frame:&eframe::Frame,enabled:bool,light:bool,custom_title:bool)->Result<(),String>{
  let handle=frame.window_handle().map_err(|e|e.to_string())?;let RawWindowHandle::Win32(h)=handle.as_raw()else{return Err("not a Windows window".into());};
  let hwnd=h.hwnd.get() as *mut c_void;let backdrop:i32=if enabled{3}else{1};let dark:i32=if light{0}else{1};
- let margins=if enabled{-1}else{0};let m=Margins{left:margins,right:margins,top:margins,bottom:margins};
+ // Avoid extending the native non-client frame over custom caption controls.
+ let margins=if enabled&&!custom_title{-1}else{0};let m=Margins{left:margins,right:margins,top:margins,bottom:margins};
  // Public DWM attributes: system backdrop type 38, dark mode 20, transient window = desktop acrylic.
- let hr=unsafe{let _=DwmSetWindowAttribute(hwnd,20,&dark as *const i32 as *const c_void,4);let a=DwmSetWindowAttribute(hwnd,38,&backdrop as *const i32 as *const c_void,4);if a<0{a}else{DwmExtendFrameIntoClientArea(hwnd,&m)}};
+ let hr=unsafe{
+  // Restore normal frame policy for native decorations; suppress non-client
+  // rendering only when egui owns the caption, avoiding two caption owners.
+  let policy:i32=if custom_title{1}else{0};let _=DwmSetWindowAttribute(hwnd,2,&policy as *const i32 as *const c_void,4);
+  let _=DwmSetWindowAttribute(hwnd,20,&dark as *const i32 as *const c_void,4);
+  let extended=DwmExtendFrameIntoClientArea(hwnd,&m);
+  let a=DwmSetWindowAttribute(hwnd,38,&backdrop as *const i32 as *const c_void,4);
+  if extended<0{extended}else{a}
+ };
  if hr<0{return Err(format!("DWM backdrop unavailable (0x{:08X})",hr as u32));}Ok(())
 }
 #[derive(Default)]pub struct Images{textures:HashMap<String,Option<egui::TextureHandle>>,videos:HashMap<String,crate::native_video::Video>,paused:bool}
