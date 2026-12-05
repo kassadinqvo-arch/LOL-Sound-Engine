@@ -107,11 +107,20 @@ setInterval(()=>{
       ws.send(JSON.stringify({action:"event_position",epoch,playback_id:id,position_ms:Math.round(d.audio.currentTime*1000),duration_ms:Number.isFinite(d.audio.duration)?Math.round(d.audio.duration*1000):0}));
   }
 },100);
+let listenAudio=null,listenId=null;
+function receiveListen(s){
+ const v=s.preview_obs;
+ if(!v||v.id!==listenId){if(listenAudio){listenAudio.pause();listenAudio.removeAttribute('src');listenAudio.load();}listenAudio=null;listenId=null;}
+ if(!v)return;
+ if(!listenAudio){const a=new Audio('/listen-audio/'+encodeURIComponent(v.id));listenAudio=a;listenId=v.id;
+ const end=()=>{if(listenAudio===a&&ws?.readyState===WebSocket.OPEN)ws.send(JSON.stringify({action:'preview_ended',preview_id:v.id}));};a.onended=end;a.onerror=end;a.volume=Math.max(0,Math.min(1,v.gain));a.play().catch(end);
+ }else listenAudio.volume=Math.max(0,Math.min(1,v.gain));
+}
 let playGeneration=0,bgSeek=null;
 function bgControls(s){if(s.background_seek&&bgSeek!==s.background_seek[0]){bgSeek=s.background_seek[0];alignAudio(audio,s.background_seek[1],true);}if(s.background_paused)audio.pause();else if(audio.paused&&!audio.ended)audio.play().catch(console.error); }
 async function receive(s){
   const previous=latest;latest=s;
-  receiveEvents(s);
+  receiveEvents(s);receiveListen(s);
   if(epoch!==s.epoch){++playGeneration;clearTrack();epoch=s.epoch;}
   if(!s.active||!s.track_id){++playGeneration;if(track&&(!previous||previous.active||previous.track_id!==s.track_id))ramp(0,s.active?100:s.fade_ms,true);return;}
   if(track===s.track_id){

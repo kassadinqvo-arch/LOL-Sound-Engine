@@ -308,6 +308,8 @@ impl Launcher{
     sink.set_volume(self.control_volumes.gain(channel,&id,Some(&key)) as f32);sink.append(source);
     self.preview=Some(LocalPreview{sink,_stream:stream,id,key,channel});
    },
+   ControlAction::StreamPreview{id,key,target}=>{self.preview=None;self.api("/api/listen",Some(&json!({"target":target,"action":"play","event":id,"file":key})))?;},
+   ControlAction::StreamStop{target}=>{self.api("/api/listen",Some(&json!({"target":target,"action":"stop"})))?;},
    ControlAction::Stop=>{self.preview=None;}
   }
   Ok(())
@@ -568,7 +570,7 @@ impl eframe::App for Launcher{
       let editable=self.ready||!running;
       let playing=self.preview.as_ref().map(|p|(p.id.as_str(),p.key.as_str()));
       if let Some(doc)=self.asset_doc.as_ref(){
-       let action=sound_control(ui,p,doc,&self.asset_filter,&root,&self.control_volumes,editable,playing);
+       let action=sound_control(ui,p,doc,&self.asset_filter,&root,&self.control_volumes,editable,playing,self.ready,&self.snapshot);
        if let Some(action)=action{self.status=match self.control_action(action){Ok(())=>"音效控制已套用".into(),Err(e)=>e};}
       }
      },
@@ -737,7 +739,7 @@ impl eframe::App for Launcher{
 
 
 struct LocalPreview{sink:rodio::Sink,_stream:rodio::OutputStream,id:String,key:String,channel:crate::events::Channel}
-enum ControlAction{Volume{id:String,key:String,volume:f64},Preview{id:String,key:String,file:String,channel:crate::events::Channel},Stop}
+enum ControlAction{Volume{id:String,key:String,volume:f64},Preview{id:String,key:String,file:String,channel:crate::events::Channel},StreamPreview{id:String,key:String,target:String},StreamStop{target:String},Stop}
 fn sound_group(row:&Value)->String{
  if let Some(s)=row["ui_group"].as_str().filter(|s|!s.trim().is_empty()){return s.into();}
  if row["channel"]=="exception"{return "EXCEPTION 例外音效".into();}
@@ -764,9 +766,9 @@ fn pool_label(row:&Value,pool:&Value)->String{
 fn event_title(row:&Value)->String{
  let name=string(&row["display_name"]);if let Some(level)=row["priority"].as_f64(){format!("{name} · Level {level}")}else{name}
 }
-fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::path::Path,volumes:&crate::volumes::Volumes,editable:bool,playing:Option<(&str,&str)>)->Option<ControlAction>{
+fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::path::Path,volumes:&crate::volumes::Volumes,editable:bool,playing:Option<(&str,&str)>,ready:bool,snapshot:&Value)->Option<ControlAction>{
  let mut action=None;
- if doc["preview_only"]==true{muted(ui,p,"自動事件播放尚未接入；個別音量可保存，獨立試聽使用 Windows 預設輸出，不觸發 MAIN／EXCEPTION。");}
+ if doc["preview_only"]==true{muted(ui,p,"自動事件播放尚未接入；個別音量可保存，試聽不觸發 MAIN／EXCEPTION。");}
  if let Some(e)=doc["error"].as_str(){ui.label(egui::RichText::new(e).color(rgb(233,140,115)));return None;}
  let Some(rows)=doc["inspection"]["events"].as_array()else{return None;};
  for (group,rows) in group_rows(rows,filter){
@@ -799,8 +801,15 @@ fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::pa
             if let Some(key)=key.as_ref(){action=Some(ControlAction::Volume{id:id.clone(),key:key.clone(),volume});}
            }
            let is_playing=key.as_deref().is_some_and(|k|playing==Some((id.as_str(),k)));
-           if ui.add_enabled(active,egui::Button::new(if is_playing{"停止"}else{"獨立試聽"})).clicked(){
-            if is_playing{action=Some(ControlAction::Stop);}else if let Some(key)=key.as_ref(){action=Some(ControlAction::Preview{id:id.clone(),key:key.clone(),file:path.clone(),channel});}
+           for target in ["obs","windows"]{
+            let stream_playing=key.as_ref().is_some_and(|k|snapshot[format!("preview_{target}")]["event"]==id&&snapshot[format!("preview_{target}")]["file"]==*k);
+            let local=target=="windows"&&!ready;
+            let label=if target=="obs"{if stream_playing{"停止 OBS"}else{"串流試聽"}}else if stream_playing||local&&is_playing{"停止音訊"}else{"音訊試聽"};
+            if ui.add_enabled(active&&(ready||local),egui::Button::new(label)).clicked(){
+             if stream_playing{action=Some(ControlAction::StreamStop{target:target.into()});}
+             else if local&&is_playing{action=Some(ControlAction::Stop);}
+             else if let Some(key)=key.as_ref(){action=Some(if local{ControlAction::Preview{id:id.clone(),key:key.clone(),file:path.clone(),channel}}else{ControlAction::StreamPreview{id:id.clone(),key:key.clone(),target:target.into()}});}
+            }
            }
           });
          });

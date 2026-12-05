@@ -87,3 +87,33 @@ pub fn spawn(app:Arc<App>){
   app.native_ready.store(false,Ordering::Release);
  }).expect("native audio worker");
 }
+
+// Independent Windows preview. No MAIN/EXCEPTION admission, ducking, or shuffle consumption.
+pub fn spawn_preview(app:Arc<App>){
+ let handle=tokio::runtime::Handle::current();
+ std::thread::Builder::new().name("wasapi-preview".into()).spawn(move||{
+  let mut active:Option<(String,OutputStream,Sink,Option<String>)>=None;
+  while !*app.shutdown.borrow(){
+   let item=handle.block_on(async{app.runtime.lock().await.preview_windows.clone()});
+   let wanted=app.native_device.lock().ok().and_then(|d|d.clone());
+   match item{
+    None=>{active=None;},
+    Some(item)=>{
+     let needs=active.as_ref().is_none_or(|(id,_,_,device)|id!=&item.view.id||device!=&wanted);
+     if needs{
+      let resume=active.as_ref().filter(|(id,_,_,_)|id==&item.view.id).map(|(_,_,sink,_)|sink.get_pos()).unwrap_or_default();
+      let open=||->Result<(OutputStream,Sink),String>{
+       let (device,_,_)=resolve_device(wanted.as_deref()).ok_or("找不到音訊裝置")?;
+       let (stream,output)=OutputStream::try_from_device(&device).map_err(|e|e.to_string())?;
+       let source=Decoder::new(BufReader::new(File::open(&item.path).map_err(|e|e.to_string())?)).map_err(|e|e.to_string())?;
+       let sink=Sink::try_new(&output).map_err(|e|e.to_string())?;sink.set_volume(item.view.gain as f32);sink.append(source);if !resume.is_zero(){let _=sink.try_seek(resume);}Ok((stream,sink))
+      };
+      match open(){Ok((stream,sink))=>active=Some((item.view.id.clone(),stream,sink,wanted.clone())),Err(e)=>{eprintln!("Windows preview: {e}");active=None;handle.block_on(crate::finish_preview(&app,"windows",&item.view.id));}}
+     }
+     if let Some((id,_,sink,_))=&active{sink.set_volume(item.view.gain as f32);if sink.empty(){handle.block_on(crate::finish_preview(&app,"windows",id));active=None;}}
+    }
+   }
+   std::thread::sleep(Duration::from_millis(80));
+  }
+ }).expect("preview audio worker");
+}
