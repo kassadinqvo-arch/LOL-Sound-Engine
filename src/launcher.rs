@@ -180,9 +180,9 @@ fn make_tray(ctx:egui::Context,tx:mpsc::Sender<TrayAction>,worker:OwnedWorker,hw
 struct Probe{pid:u32,ready:bool,snapshot:Value,master:Option<f64>,appearance:Option<Appearance>}
 struct Launcher{root:PathBuf,path:PathBuf,cfg:Value,light:bool,preset:Preset,custom_title:bool,port_edit:u16,appearance:Appearance,appearance_base:Appearance,appearance_dirty:bool,acrylic_active:bool,acrylic_attempt:Option<(bool,bool,bool)>,images:crate::native_appearance::Images,asset_doc:Option<Value>,asset_id:String,master:Option<f64>,master_dirty:bool,ready:bool,snapshot:Value,probe_tx:mpsc::Sender<Probe>,probe_rx:mpsc::Receiver<Probe>,probe_busy:bool,next_probe:Instant,started_at:Option<Instant>,open_when_ready:bool,child:OwnedWorker,hwnd:Arc<AtomicIsize>,media_tx:mpsc::Sender<Vec<Result<String,String>>>,media_rx:mpsc::Receiver<Vec<Result<String,String>>>,media_busy:bool,status:String,client:reqwest::blocking::Client,page:Page,close_to_tray:bool,exit_requested:bool,tray:Option<TrayIcon>,tray_rx:mpsc::Receiver<TrayAction>}
 const BGM_CATEGORIES:[(&str,&str);6]=[("advantage_12","12分鐘順風"),("disadvantage_12","12分鐘逆風"),("advantage_22","22分鐘順風"),("disadvantage_22","22分鐘逆風"),("advantage_32","32分鐘順風"),("disadvantage_32","32分鐘逆風")];
-fn choose_bgm(ui:&mut egui::Ui,label:&str,value:&mut Value,root:&std::path::Path){
+fn choose_bgm(ui:&mut egui::Ui,label:&str,value:&mut Value,root:&std::path::Path,default:&str){
  ui.label(label);ui.horizontal_wrapped(|ui|{let mut raw=string(value);if ui.add(egui::TextEdit::singleline(&mut raw).desired_width(290.)).changed(){*value=json!(raw);}
- if ui.button("選擇").clicked(){if let Some(p)=rfd::FileDialog::new().set_directory(root).pick_folder(){*value=json!(p);}}if ui.button("使用預設").clicked(){*value=Value::Null;}});
+ if ui.button("選擇").clicked(){if let Some(p)=rfd::FileDialog::new().set_directory(root).pick_folder(){*value=json!(p);}}if ui.button("使用預設").clicked(){*value=json!(default);}});
 }
 fn string(v:&Value)->String{v.as_str().unwrap_or("").to_owned()}
 impl Launcher{
@@ -450,8 +450,8 @@ impl eframe::App for Launcher{
       });
       section(ui,p,"背景音樂資料夾","可獨立指定七種 BGM 路徑，留空使用音效總目錄下的預設資料夾。",|ui|{
        let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));ui.add_enabled_ui(!running,|ui|{
-        choose_bgm(ui,"整局",&mut self.cfg["paths"]["bgm_default"],&root);
-        for (key,name) in BGM_CATEGORIES{choose_bgm(ui,name,&mut self.cfg["paths"]["bgm_categories"][key],&root);}
+        choose_bgm(ui,"整局",&mut self.cfg["paths"]["bgm_default"],&root,"./assets/bgm/default");
+        for (key,name) in BGM_CATEGORIES{choose_bgm(ui,name,&mut self.cfg["paths"]["bgm_categories"][key],&root,&format!("./assets/bgm/{key}"));}
        });if running{muted(ui,p,"停止引擎後修改，重新啟動套用。");}
       });
       section(ui,p,"個別事件素材","從 Windows 選擇資料夾或多首 MP3；只修改選定事件。",|ui|{

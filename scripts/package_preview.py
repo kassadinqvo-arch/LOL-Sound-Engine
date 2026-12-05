@@ -17,7 +17,7 @@ files = {
     "web/Sound_Player.html": Path("web/Sound_Player.html"),
     "web/Sound_Manager.html": Path("web/Sound_Manager.html"),
     "compat/LOL_Sound_manager.py": Path("compat/LOL_Sound_manager.py"),
-    **{n: Path(n) for n in ["config.example.json","Events.example.jsonc","README.md","DEVELOPMENT.md","SECURITY.md","Cargo.lock"]},
+    **{n: Path(n) for n in ["config.example.json","Events.example.jsonc","Events.template.jsonc","README.md","DEVELOPMENT.md","SECURITY.md","Cargo.lock"]},
     "sbom.cdx.json": evidence/"sbom.cdx.json",
 }
 def digest(path):

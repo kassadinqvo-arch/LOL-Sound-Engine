@@ -1,4 +1,4 @@
-"""Thin opt-in adapter for the Rust preview. Do not overwrite the production manager yet."""
+"""Thin optional launcher/API adapter for the Rust engine. Does not run a Python audio server."""
 import json
 import os
 from pathlib import Path
@@ -19,15 +19,65 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 _http = urllib.request.build_opener(urllib.request.ProxyHandler({}), _NoRedirect())
 
+def _parse_jsonc(raw):
+    # Preserve strings (including escaped quotes, backslashes, URLs); remove only comments.
+    out = []
+    i = 0
+    quoted = False
+    while i < len(raw):
+        ch = raw[i]
+        if quoted:
+            out.append(ch)
+            i += 1
+            if ch == "\\" and i < len(raw):
+                out.append(raw[i])
+                i += 1
+            elif ch == '"':
+                quoted = False
+        elif ch == '"':
+            quoted = True
+            out.append(ch)
+            i += 1
+        elif raw.startswith("//", i):
+            end = raw.find("\n", i + 2)
+            out.append(" ")
+            i = len(raw) if end < 0 else end
+        elif raw.startswith("/*", i):
+            end = raw.find("*/", i + 2)
+            if end < 0:
+                raise ValueError("unclosed JSONC comment")
+            out.append(" ")
+            i = end + 2
+        else:
+            out.append(ch)
+            i += 1
+    return json.loads("".join(out))
+
 def _config():
-    cfg = Path(os.environ.get("LOL_SOUND_ENGINE_CONFIG", str(Path(__file__).with_name("engine.local.json")))).expanduser().resolve()
-    data = json.loads(cfg.read_text(encoding="utf-8-sig"))
+    here = Path(__file__).resolve().parent
+    legacy = here / "engine.local.json"
+    shared = here.parent / "Settings.jsonc"
+    if not shared.exists():
+        shared = here / "Settings.jsonc"
+    default = legacy if legacy.exists() else shared
+    cfg = Path(os.environ.get("LOL_SOUND_ENGINE_CONFIG", str(default))).expanduser().resolve()
+    data = _parse_jsonc(cfg.read_text(encoding="utf-8-sig"))
     exe = Path(data["paths"].get("engine_exe", "LOL_Sound_Engine.exe"))
     if not exe.is_absolute():
         exe = cfg.parent / exe
     port = int(data["server"]["port"])
-    if not 1 <= port <= 65535 or port == 8787:
-        raise ValueError("preview requires a non-production loopback port")
+    state = Path(data["paths"]["shuffle_state"])
+    if not state.is_absolute():
+        state = cfg.parent / state
+    # Rust sibling_path appends the suffix to the full state filename.
+    sidecar = Path(str(state) + ".port.json")
+    try:
+        if sidecar.exists():
+            port = int(json.loads(sidecar.read_text(encoding="utf-8-sig")))
+    except (OSError, ValueError, TypeError):
+        pass
+    if not 1024 <= port <= 65535 or port in (8787, 2999, int(data["server"].get("api_manager_port", 8790))):
+        raise ValueError("loopback port reserved or invalid")
     return cfg, exe, "http://127.0.0.1:" + str(port)
 
 def _request(method, path, payload=None, timeout=1.5):

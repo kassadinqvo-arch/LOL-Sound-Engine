@@ -144,3 +144,5 @@ User screenshot showed overlapping offset minimize/restore/close glyphs on a bro
 
 ## 1.0 RC1 engine release preparation
 First-run empty Events template (existing files untouched); validated offline import with backups; independent BGM folder controls, no forced overwrites of custom paths; explicit absolute catalog MP3/folder support with relative-root confinement and active-deck-only HTTP delivery; per-file volume keys support external paths; comment-preserving Settings JSONC merge; update README/version. Retain 18787 and old Python compatibility surface, no ViMa redesign or private Kill Sound migration. This is release candidate until real-game and Windows acceptance, not a claim of full parity. CI pending.
+
+RC1 follow-up: template shipped alongside example (never overwrite Events.jsonc), tests for empty template/external absolute MP3, BGM reset stores valid default placeholders, Python adapter reads JSONC and prefers existing explicit configuration or launcher Settings.jsonc, uses persisted live port. Legacy function behavior remains unverified against current external callers.

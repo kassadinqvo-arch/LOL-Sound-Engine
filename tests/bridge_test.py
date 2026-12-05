@@ -20,6 +20,11 @@ class BridgeTests(unittest.TestCase):
         import urllib.request
         req = urllib.request.Request("http://127.0.0.1:18787/api/health")
         self.assertIsNone(bridge._NoRedirect().redirect_request(req, None, 302, "Found", {}, "https://example.invalid/"))
+    def test_jsonc_configuration(self):
+        raw = r'{"paths":{"url":"http://127.0.0.1/a","file":"D:\\music"}/*keep*/,"server":{"port":18787}}'
+        parsed = bridge._parse_jsonc(raw)
+        self.assertEqual(parsed["paths"]["url"], "http://127.0.0.1/a")
+        self.assertEqual(parsed["paths"]["file"], r"D:\music")
     def test_not_owned(self):
         with patch.object(bridge, "shutdown_service") as stop:
             self.assertTrue(bridge.shutdown_service_if_owned()["skipped"])
