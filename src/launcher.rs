@@ -223,6 +223,16 @@ impl Launcher{
   self.cfg["launcher"]["rules_mode"]=json!("custom");self.cfg["launcher"]["custom_rules_path"]=json!(absolute);self.cfg["paths"]["events_file"]=json!(absolute);self.asset_doc=None;
   self.save_ui()?;self.next_assets=Instant::now();Ok(count)
  }
+ fn edit_v3_folder(&mut self,pool:&str,reset:bool)->Result<(),String>{
+  if self.child.is_some(){return Err("請先停止引擎".into());}
+  let path=crate::official_preset::active_path(&self.root,&self.cfg);
+  let doc=crate::official_preset::document(&path)?;
+  let raw=doc["text"].as_str().ok_or("缺少原始規則")?;
+  let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));
+  let folder=if reset{None}else{let mut dialog=rfd::FileDialog::new();let current=crate::rule_inspect::inspect(&doc["parsed"],&root).ok().and_then(|v|v["events"].as_array()?.iter().flat_map(|e|e["pools"].as_array().into_iter().flatten()).find(|p|p["id"]==pool)?.get("directory")?.as_str().map(PathBuf::from));let start=current.filter(|p|p.is_dir()).or_else(||root.is_dir().then_some(root));if let Some(start)=start{dialog=dialog.set_directory(start);}let Some(dir)=dialog.pick_folder()else{return Ok(())};Some(dir)};
+  crate::event_store::save_v3_pool_folder(&path,raw,pool,folder.as_deref())?;
+  self.asset_doc=None;self.next_assets=Instant::now();Ok(())
+ }
  fn pick_assets(&mut self,folder:bool)->Result<(),String>{
   let path=crate::official_preset::active_path(&self.root,&self.cfg);
   if !self.ready&&self.child.is_some(){return Err("請等待引擎就緒".into());}
@@ -456,7 +466,7 @@ impl eframe::App for Launcher{
      Page::Control=>{
       heading(ui,p,"音效控制","分類式事件及素材檢視");
       ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件、音效池或檔名"));if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();}});
-      if let Some(doc)=self.asset_doc.as_ref(){if doc["preview_only"]==true{v3_control(ui,p,doc,&self.asset_filter);}else if let Some(e)=doc["error"].as_str(){muted(ui,p,e);}else{muted(ui,p,"一般規則請使用現有網頁控制台的個別音效測試；新版原生播放控制尚待接入。");}}
+      if let Some(doc)=self.asset_doc.as_ref(){if doc["preview_only"]==true{let _=v3_control(ui,p,doc,&self.asset_filter,false);}else if let Some(e)=doc["error"].as_str(){muted(ui,p,e);}else{muted(ui,p,"一般規則請使用現有網頁控制台的個別音效測試；新版原生播放控制尚待接入。");}}
      },
      Page::Paths=>{
       heading(ui,p,"音效資源","選擇總目錄，讓引擎管理事件與背景音樂資料夾。");
@@ -487,7 +497,7 @@ impl eframe::App for Launcher{
       });
       section(ui,p,"個別事件素材","自動讀取目前規則，依 MAIN／EXCEPTION 分類。可在停止引擎時設定素材。",|ui|{
        ui.horizontal_wrapped(|ui|{ui.add(egui::TextEdit::singleline(&mut self.asset_filter).hint_text("搜尋事件名稱／ID").desired_width(250.));if ui.button("重新讀取").clicked(){self.asset_doc=None;self.next_assets=Instant::now();}});
-       if let Some(doc)=self.asset_doc.as_ref(){if let Some(e)=doc["error"].as_str(){muted(ui,p,format!("規則載入失敗：{e}"));return;}if doc["preview_only"]==true{v3_control(ui,p,doc,&self.asset_filter);return;}}
+       if let Some(doc)=self.asset_doc.as_ref(){if let Some(e)=doc["error"].as_str(){muted(ui,p,format!("規則載入失敗：{e}"));return;}if doc["preview_only"]==true{let edit=v3_control(ui,p,doc,&self.asset_filter,!running);if let Some((pool,reset))=edit{self.status=match self.edit_v3_folder(&pool,reset){Ok(())=>"素材設定已處理".into(),Err(e)=>e};}return;}}
        let rows:Vec<(String,Value)>=self.asset_doc.as_ref().and_then(|d|d["parsed"]["events"].as_object()).map(|o|o.iter().map(|(k,v)|(k.clone(),v.clone())).collect()).unwrap_or_default();
        let filter=self.asset_filter.trim().to_lowercase();let root=PathBuf::from(string(&self.cfg["paths"]["event_root"]));let editable=self.ready||!running;
        muted(ui,p,format!("共 {} 個事件",rows.len()));
@@ -621,10 +631,11 @@ impl eframe::App for Launcher{
  }
 }
 
-fn v3_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str){
+fn v3_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,editable:bool)->Option<(String,bool)>{
+ let mut edit=None;
  muted(ui,p,crate::rule_inspect::NOT_RUNNABLE);
- if let Some(e)=doc["error"].as_str(){ui.label(egui::RichText::new(e).color(rgb(233,140,115)));return;}
- let Some(rows)=doc["inspection"]["events"].as_array()else{return;};
+ if let Some(e)=doc["error"].as_str(){ui.label(egui::RichText::new(e).color(rgb(233,140,115)));return None;}
+ let Some(rows)=doc["inspection"]["events"].as_array()else{return None;};
  muted(ui,p,format!("共 {} 個事件 · 規則檢視模式",rows.len()));
  let needle=filter.trim().to_lowercase();
  for channel in ["main","exception"]{
@@ -636,7 +647,14 @@ fn v3_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str){
      if let Some(pools)=row["pools"].as_array(){for pool in pools{
       let pool_id=string(&pool["id"]);let count=pool["files"].as_array().map_or(0,Vec::len);
       egui::CollapsingHeader::new(format!("{pool_id} · {count} 首")).id_salt(("v3pool",&id,&pool_id)).default_open(!needle.is_empty()).show(ui,|ui|{
-       if let Some(dir)=pool["directory"].as_str(){muted(ui,p,dir);if ui.button("開啟資料夾").clicked()&&std::path::Path::new(dir).is_dir(){let _=Command::new("explorer.exe").arg(dir).spawn();}}
+       if let Some(dir)=pool["directory"].as_str(){muted(ui,p,dir);if ui.button("開啟資料夾").clicked()&&std::path::Path::new(dir).is_dir(){let _=Command::new("explorer.exe").arg(dir).spawn();}}else{muted(ui,p,"目前使用個別檔案設定");}
+       if editable{
+        ui.horizontal_wrapped(|ui|{
+         if ui.button("選擇／變更資料夾").clicked(){edit=Some((pool_id.clone(),false));}
+         if ui.add_enabled(pool["folder_override"].is_string(),egui::Button::new("恢復原始素材")).clicked(){edit=Some((pool_id.clone(),true));}
+        });
+        if pool["folder_override"].is_string(){muted(ui,p,"自訂資料夾：掃描全部 MP3；原始音效設定仍保留。");}
+       }
        if let Some(warnings)=pool["warnings"].as_array(){for w in warnings{muted(ui,p,string(w));}}
        if let Some(files)=pool["files"].as_array(){for file in files{let path=string(&file["path"]);let name=std::path::Path::new(&path).file_name().and_then(|s|s.to_str()).unwrap_or(&path);
         ui.horizontal_wrapped(|ui|{ui.label(name);muted(ui,p,if file["exists"]==true{"已找到"}else{"檔案不存在"});});muted(ui,p,path);
@@ -647,4 +665,5 @@ fn v3_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str){
    }
   });
  }
+ edit
 }

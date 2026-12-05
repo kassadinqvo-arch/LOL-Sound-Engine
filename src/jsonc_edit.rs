@@ -18,7 +18,7 @@ pub fn audio(raw:&str,id:&str,audio:&Value)->Result<String,String>{crate::catalo
 
 // Apply changed leaf values only. Unchanged values, comments, key order and
 // unknown properties remain as authored. Insert missing object keys in place.
-fn merge_value(raw:&str,path:&[String],value:&Value)->Result<String,String>{
+pub(crate) fn merge_value(raw:&str,path:&[String],value:&Value)->Result<String,String>{
  let parsed=crate::catalog::parse_jsonc(raw)?;
  let current=path.iter().try_fold(&parsed,|v,k|v.get(k));
  if current==Some(value){return Ok(raw.to_owned());}

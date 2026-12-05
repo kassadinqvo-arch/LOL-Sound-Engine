@@ -58,7 +58,30 @@ fn pool(doc:&Value,reference:&Value,root:&Path)->Result<Value,String>{
    rows.push(json!({"key":null,"index":index,"name":filename,"path":file,"exists":true}));
   }
  }else{return Err(format!("音效池 {name} 缺少素材定義"));}
- Ok(json!({"id":name,"selection":p["selection"],"directory":directory,"files":rows,"warnings":warnings}))
+ let override_dir=p.get("folder_override").filter(|v|!v.is_null()).map(|v|path_of(doc,v,root)).transpose()?;
+ let original_directory=directory.clone();
+ if let Some(dir)=&override_dir{
+  let old_rows=std::mem::take(&mut rows);
+  warnings.clear();
+  // An override is a dedicated pool folder: enumerate all MP3s, not the old filename regex.
+  // Preserve the known key/index on matching names; never guess a voice profile for a new file.
+  let mut files=Vec::new();
+  if let Ok(entries)=fs::read_dir(dir){
+   for entry in entries.flatten().take(20000){
+    let file=entry.path();if entry.file_type().is_ok_and(|t|t.is_file())&&crate::catalog::valid_mp3(&file){files.push(file);}
+   }
+   files.sort_by(|a,b|a.file_name().cmp(&b.file_name()));
+   for file in files{
+    let filename=file.file_name().and_then(|s|s.to_str()).unwrap_or("");
+    let old=old_rows.iter().find(|row|row["path"].as_str().and_then(|s|Path::new(s).file_name()).and_then(|s|s.to_str()).is_some_and(|s|s.eq_ignore_ascii_case(filename)));
+    let mut row=old.cloned().unwrap_or_else(||json!({"key":null,"index":null,"name":filename}));
+    row["path"]=json!(file);row["exists"]=json!(true);rows.push(row);
+   }
+   if rows.is_empty(){warnings.push("資料夾沒有 MP3".into());}
+  }else{warnings.push(format!("找不到或無法讀取自訂資料夾：{}",dir.display()));}
+  directory=Some(dir.clone());
+ }
+ Ok(json!({"id":name,"selection":p["selection"],"directory":directory,"original_directory":original_directory,"folder_override":override_dir,"files":rows,"warnings":warnings}))
 }
 pub fn inspect(doc:&Value,root:&Path)->Result<Value,String>{
  if !is_v3(doc){return Err("不是 V3 規則".into());}
@@ -80,4 +103,13 @@ pub fn inspect(doc:&Value,root:&Path)->Result<Value,String>{
 #[cfg(test)]mod tests{use super::*;
  #[test]fn dotted_keys_and_reference_chain(){let d=json!({"a":{"b.c":4.25,"next":{"ref":"a.b.c"}}});assert_eq!(resolve(&d,&json!({"ref":"a.next"})).unwrap(),&json!(4.25));assert!(resolve(&d,&json!({"ref":"a.missing"})).is_err());}
  #[test]fn variants_scan_and_fractional_preview(){let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&root).unwrap();fs::write(root.join("tone02.mp3"),b"x").unwrap();fs::write(root.join("tone10.mp3"),b"x").unwrap();fs::write(root.join("other.mp3"),b"x").unwrap();let d=json!({"rule_schema":{"version":3},"parameters":{"priority":6.5,"sound":{"SOUNDS":{"F":{"file":"missing.mp3"}}}},"audio_pools":{"N":{"selection":"sequential","directory":".","filename_regex":r"^tone(?P<index>\d+)\.mp3$"},"F":{"selection":"fixed","sound_keys":["F"]}},"events":{"TEST":{"channel":"main","display_name":"test","priority":{"ref":"parameters.priority"},"audio":{"select":"by_confirmed_self_champion","non_female":{"ref":"audio_pools.N"},"female":{"ref":"audio_pools.F"}}}}});let v=inspect(&d,&root).unwrap();assert_eq!(v["events"][0]["priority"],6.5);assert_eq!(v["events"][0]["pools"][0]["files"].as_array().unwrap().len(),2);assert_eq!(v["events"][0]["pools"][0]["files"][0]["index"],2);assert_eq!(v["events"][0]["pools"][1]["files"][0]["exists"],false);assert_eq!(v["runtime_supported"],false);assert!(matches!(crate::catalog::Catalog::parse(&d.to_string()),Err(e) if e.contains("V3")));fs::remove_dir_all(root).unwrap();}
+}
+
+#[cfg(test)]mod override_tests{use super::*;
+ #[test]fn dedicated_folder_scans_arbitrary_mp3_and_keeps_known_key(){
+  let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&root).unwrap();
+  for file in ["old.mp3","new name.MP3","ignore.txt"]{fs::write(root.join(file),b"test").unwrap();}
+  let doc=json!({"rule_schema":{"version":3},"parameters":{"sound":{"SOUNDS":{"A":{"file":"old.mp3"}}}},"audio_pools":{"A":{"selection":"fixed","sound_keys":["A"],"folder_override":root}},"events":{"A":{"channel":"main","priority":1,"audio":{"ref":"audio_pools.A"}}}});
+  let result=inspect(&doc,&root).unwrap();let rows=result["events"][0]["pools"][0]["files"].as_array().unwrap();assert_eq!(rows.len(),2);assert!(rows.iter().any(|r|r["key"]=="A"));assert!(rows.iter().any(|r|r["key"].is_null()));fs::remove_dir_all(root).unwrap();
+ }
 }

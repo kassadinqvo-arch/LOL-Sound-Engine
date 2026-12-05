@@ -65,3 +65,40 @@ pub fn import_document(source:&Path,target:&Path)->Result<usize,String>{
 #[cfg(test)]mod import_tests{use super::*;#[test]fn rejects_invalid_and_preserves_comments(){let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir(&dir).unwrap();let target=dir.join("Events.jsonc");let src=dir.join("input.jsonc");fs::write(&target,"{\"events\":{}}").unwrap();fs::write(&src,"bad").unwrap();assert!(import_document(&src,&target).is_err());assert_eq!(read(&target).unwrap(),"{\"events\":{}}");let raw="{// imported\n\"events\":{}}";fs::write(&src,raw).unwrap();assert_eq!(import_document(&src,&target).unwrap(),0);assert_eq!(read(&target).unwrap(),raw);fs::remove_dir_all(dir).unwrap();}}
 
 #[cfg(test)]mod v3_guard{use super::*;#[test]fn never_fallback_from_v3_to_old_rules(){let dir=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&dir).unwrap();let p=dir.join("Events.jsonc");let old=r#"{"events":{"TEST":{"display_name":"test","channel":"main","priority":1,"audio":{"mode":"files"}}}}"#;let v3=r#"{"rule_schema":{"version":3},"events":{}}"#;fs::write(&p,old).unwrap();fs::write(sidecar(&p,".bak"),old).unwrap();let mut store=Store::open(p.clone()).unwrap();assert_eq!(store.refresh().events.len(),1);fs::write(&p,v3).unwrap();assert!(store.refresh().events.is_empty());assert!(Store::open(p.clone()).is_err());fs::write(&p,"broken").unwrap();assert!(store.refresh().events.is_empty());fs::write(&p,old).unwrap();assert_eq!(store.refresh().events.len(),1);fs::remove_dir_all(dir).unwrap();}}
+
+// Separate editor for migration documents. Only one pool's folder override can change;
+// the runnable Catalog validator deliberately rejects V3 until the executor is complete.
+pub fn save_v3_pool_folder(path:&Path,expected:&str,pool:&str,folder:Option<&Path>)->Result<(),String>{
+ let raw=read(path)?;if raw!=expected{return Err("規則已由其他程式修改，請重新讀取".into());}
+ let doc=crate::catalog::parse_jsonc(&raw)?;
+ if !crate::rule_inspect::is_v3(&doc)||!doc["audio_pools"].get(pool).is_some_and(serde_json::Value::is_object){return Err("找不到 V3 音效池".into());}
+ if let Some(dir)=folder{if !dir.is_absolute()||!dir.is_dir(){return Err("請選擇存在的絕對資料夾路徑".into());}}
+ let value=folder.map_or(serde_json::Value::Null,|p|serde_json::json!(p));
+ let new=crate::jsonc_edit::merge_value(&raw,&["audio_pools".into(),pool.into(),"folder_override".into()],&value)?;
+ if new==raw{return Ok(());}
+ let parsed=crate::catalog::parse_jsonc(&new)?;
+ let mut wanted=doc;wanted["audio_pools"][pool]["folder_override"]=value;
+ if parsed!=wanted{return Err("素材設定變更範圍不正確".into());}
+ if new.len() as u64>LIMIT{return Err("Events file exceeds 1 MiB".into());}
+ if read(path)?!=expected{return Err("規則已由其他程式修改，請重新讀取".into());}
+ replace(&sidecar(path,".assets.bak"),&raw)?;
+ if read(path)?!=expected{return Err("規則已由其他程式修改，請重新讀取".into());}
+ replace(path,&new)
+}
+#[cfg(test)]mod v3_asset_tests{use super::*;use serde_json::json;
+ #[test]fn pool_folder_edit_preserves_other_rules_and_comments(){
+  let root=std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());fs::create_dir_all(&root).unwrap();
+  let p=root.join("Events.jsonc");let raw=r#"{
+ // keep this comment
+ "rule_schema":{"version":3},"events":{},
+ "audio_pools":{"A":{"selection":"fixed"},"B":{"selection":"shuffle_bag"}}
+ }"#;
+  fs::write(&p,raw).unwrap();
+  save_v3_pool_folder(&p,raw,"A",Some(&root)).unwrap();
+  let new=read(&p).unwrap();assert!(new.contains("// keep this comment"));
+  let d=crate::catalog::parse_jsonc(&new).unwrap();assert_eq!(d["audio_pools"]["A"]["folder_override"],json!(root));assert_eq!(d["audio_pools"]["B"],json!({"selection":"shuffle_bag"}));
+  assert!(save_v3_pool_folder(&p,raw,"B",Some(&root)).is_err());
+  save_v3_pool_folder(&p,&new,"A",None).unwrap();
+  assert!(crate::catalog::parse_jsonc(&read(&p).unwrap()).unwrap()["audio_pools"]["A"]["folder_override"].is_null());fs::remove_dir_all(root).unwrap();
+ }
+}
