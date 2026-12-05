@@ -228,6 +228,12 @@ impl Launcher{
   if self.ready{if let Ok(v)=self.api("/api/volumes",None){if let Ok(v)=serde_json::from_value(v){self.control_volumes=v;}}}
   else if self.child.is_none(){self.control_volumes=crate::volumes::Volumes::load(&self.volume_path());}
  }
+ fn apply_output(&mut self)->Result<(),String>{
+  if self.ready{self.api("/api/output",Some(&self.cfg["output"]))?;}
+  else if self.child.is_some(){return Err("引擎尚未就緒".into());}
+  else{let path=crate::background::sibling_path(&self.state_path(),".output.json");if let Some(parent)=path.parent(){std::fs::create_dir_all(parent).map_err(|e|e.to_string())?;}crate::background::save_state(&self.cfg["output"],&path).map_err(|e|e.to_string())?;}
+  self.save_ui()
+ }
  fn control_action(&mut self,action:ControlAction)->Result<(),String>{
   match action{
    ControlAction::Volume{id,key,volume}=>{
@@ -249,7 +255,7 @@ impl Launcher{
     self.preview=None;
     let file=PathBuf::from(file);if !file.is_file()||!crate::catalog::valid_mp3(&file){return Err("MP3 不存在".into());}
     let source=rodio::Decoder::new(std::io::BufReader::new(std::fs::File::open(&file).map_err(|e|e.to_string())?)).map_err(|e|e.to_string())?;
-    let (stream,handle)=rodio::OutputStream::try_default().map_err(|e|e.to_string())?;
+    let wanted=self.cfg["output"]["device"].as_str();let (device,_,_)=crate::native_audio::resolve_device(wanted).ok_or("找不到音訊輸出裝置")?;let (stream,handle)=rodio::OutputStream::try_from_device(&device).map_err(|e|e.to_string())?;
     let sink=rodio::Sink::try_new(&handle).map_err(|e|e.to_string())?;
     sink.set_volume(self.control_volumes.gain(channel,&id,Some(&key)) as f32);sink.append(source);
     self.preview=Some(LocalPreview{sink,_stream:stream,id,key,channel});
@@ -619,7 +625,7 @@ impl eframe::App for Launcher{
       });
       section(ui,p,"音訊裝置","可跟隨 Windows 預設，或指定輸出裝置。",|ui|{
        let mut device=string(&self.cfg["output"]["device"]);egui::ComboBox::from_id_salt("output_device").width(ui.available_width().min(450.)).selected_text(if device.is_empty(){"Windows 預設"}else{device.as_str()}).show_ui(ui,|ui|{ui.selectable_value(&mut device,String::new(),"Windows 預設");for name in crate::native_audio::devices(){ui.selectable_value(&mut device,name.clone(),name);}});self.cfg["output"]["device"]=if device.is_empty(){Value::Null}else{json!(device)};
-       if running{if primary(ui,p,"即時套用輸出",true).clicked(){self.status=match self.api("/api/output",Some(&self.cfg["output"])){Ok(_)=>"輸出已套用".into(),Err(e)=>e};}if ui.button("重新讀取引擎設定").clicked(){self.sync_live();}}
+       if primary(ui,p,"儲存並套用",self.ready||!running).clicked(){self.preview=None;self.status=match self.apply_output(){Ok(())=>"輸出設定已保存；請確認實際裝置狀態".into(),Err(e)=>e};}if running&&ui.button("重新讀取引擎設定").clicked(){self.sync_live();}if self.ready&&ui.button("查看實際輸出裝置").clicked(){self.status=self.api("/api/output",None).map(|v|string(&v["native_status"])).unwrap_or_else(|e|e);}
       });
      },
      Page::Appearance=>{
@@ -718,7 +724,7 @@ fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::pa
    egui::CollapsingHeader::new(format!("{group}   ·   {count} 個事件")).id_salt(("sound_controls",&group)).default_open(group=="擊殺事件"||!filter.is_empty()).show(ui,|ui|{
     for row in rows{
      let id=string(&row["id"]);ui.push_id(&id,|ui|{
-      ui.add_space(5.);ui.label(egui::RichText::new(event_title(row)).strong());muted(ui,p,&id);
+      ui.add_space(5.);ui.label(egui::RichText::new(event_title(row)).size(14.).strong()).on_hover_text(&id);
       if let Some(pools)=row["pools"].as_array(){for pool in pools{
        let label=pool_label(row,pool);
        if !label.is_empty(){ui.label(egui::RichText::new(label).size(12.).color(p.accent));}
@@ -729,13 +735,13 @@ fn sound_control(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,root:&std::pa
         let key=crate::volumes::file_key(root,std::path::Path::new(&path));let stored=key.as_ref().and_then(|k|volumes.files.get(&id)?.get(k)).copied().unwrap_or(100.);
         let channel=if row["channel"]=="exception"{crate::events::Channel::Exception}else{crate::events::Channel::Main};
         ui.push_id((&pool["id"].to_string(),&path),|ui|{
-         p.surface(p.field,8).show(ui,|ui|{
+         egui::Frame::new().inner_margin(egui::Margin::symmetric(4,5)).show(ui,|ui|{
           ui.horizontal_wrapped(|ui|{
-           ui.vertical(|ui|{ui.set_min_width(165.);ui.label(egui::RichText::new(filename).strong());muted(ui,p,if file["exists"]==true{"MP3"}else{"檔案不存在"});});
+           ui.allocate_ui_with_layout(egui::vec2(220.,28.),egui::Layout::left_to_right(egui::Align::Center),|ui|{ui.label(egui::Label::new(egui::RichText::new(filename).size(13.)).truncate()).on_hover_text(&path);});
            let slider_id=ui.id().with("volume_draft");
            let mut volume=ui.data_mut(|d|d.get_temp::<f64>(slider_id)).unwrap_or(stored);
            let active=editable&&key.is_some()&&file["exists"]==true;
-           let resp=ui.add_enabled(active,egui::Slider::new(&mut volume,0.0..=100.0).step_by(1.).suffix("%").show_value(true));
+           let resp=visible_slider(ui,p,&mut volume,100.,active,150.);ui.label(egui::RichText::new(format!("{volume:.0}%")).monospace().color(p.accent));
            if resp.changed()&&resp.dragged(){ui.data_mut(|d|d.insert_temp(slider_id,volume));}
            if resp.drag_stopped()||(resp.changed()&&!resp.dragged()){
             ui.data_mut(|d|d.remove::<f64>(slider_id));
@@ -791,4 +797,13 @@ fn v3_resources(ui:&mut egui::Ui,p:Palette,doc:&Value,filter:&str,editable:bool)
   ui.add_space(6.);
  }
  edit
+}
+
+fn visible_slider(ui:&mut egui::Ui,p:Palette,value:&mut f64,max:f64,enabled:bool,width:f32)->egui::Response{
+ let (r,mut response)=ui.allocate_exact_size(egui::vec2(width.max(50.),26.),if enabled{egui::Sense::click_and_drag()}else{egui::Sense::hover()});
+ let x0=r.left()+7.;let x1=r.right()-7.;let y=r.center().y;
+ if enabled&&(response.clicked()||response.dragged()){if let Some(pos)=response.interact_pointer_pos(){let next=(((pos.x-x0)/(x1-x0)).clamp(0.,1.) as f64*max).round();if (*value-next).abs()>f64::EPSILON{*value=next;response.mark_changed();}}}
+ let x=x0+(x1-x0)*(*value/max.max(1.)).clamp(0.,1.) as f32;
+ let pen=ui.painter();pen.line_segment([egui::pos2(x0,y),egui::pos2(x1,y)],egui::Stroke::new(4.,p.muted.gamma_multiply(0.55)));pen.line_segment([egui::pos2(x0,y),egui::pos2(x,y)],egui::Stroke::new(4.,if enabled{p.accent}else{p.muted}));pen.circle_filled(egui::pos2(x,y),6.,p.text);
+ response
 }

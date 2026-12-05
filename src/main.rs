@@ -149,6 +149,10 @@ struct Snapshot {
     event_decks: Vec<DeckView>,
     playback_positions:BTreeMap<String,u64>,
     background_position_ms:u64,
+    background_duration_ms:u64,
+    background_paused:bool,
+    background_seek:Option<(u64,u64)>,
+    playback_durations:BTreeMap<String,u64>,
     native_clock:bool,
     source: Option<String>,
 }
@@ -199,7 +203,7 @@ impl App {
             if let Some(n)=next.iter().find(|n|n.id==d.id){if n.retiring&&n.gain==0.0&&d.gain!=0.0{rt.journal.emit("FADING",n,Some("PREEMPTED_SAFE_HANDOFF"),None);}}
             else {rt.journal.emit("INTERRUPTED",d,Some("REPLACED_OR_STOPPED"),next.iter().find(|n|n.channel==d.channel&&!n.retiring).map(|n|n.name.as_str()));}
         }
-        rt.snap.playback_positions.retain(|id,_|next.iter().any(|d|d.id==*id));
+        rt.snap.playback_positions.retain(|id,_|next.iter().any(|d|d.id==*id));rt.snap.playback_durations.retain(|id,_|next.iter().any(|d|d.id==*id));
         rt.snap.event_decks=next;
         if rt.snap.active && was_busy!=busy {
             rt.snap.gain=background_gain(rt.snap.base.unwrap_or(0.0),busy,false,false)*rt.volumes.bg();
@@ -210,7 +214,7 @@ impl App {
     fn publish(&self, rt: &Runtime) { self.updates.send_replace(rt.snap.clone()); }
     fn bgm_path(&self,category:Category)->&Path{self.config.paths.bgm_categories.path(category).unwrap_or(&self.config.paths.bgm_default)}
     fn select(&self, rt: &mut Runtime) {
-        rt.snap.background_position_ms=0;
+        rt.snap.background_position_ms=0;rt.snap.background_duration_ms=0;rt.snap.background_seek=None;rt.snap.background_paused=false;
         rt.snap.track_name = None;
         rt.snap.track_id = None;
         let desired=rt.snap.desired_category;
@@ -436,6 +440,41 @@ async fn asset_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<
  let mut guard=app.event_store.lock().await;let Some(store)=guard.as_mut()else{return StatusCode::NOT_FOUND.into_response()};
  match store.save(&edit.expected,&raw){Ok(())=>{let c=store.refresh();drop(guard);refresh_resources(&app,c,true).await;Json(json!({"ok":true})).into_response()},Err(SaveError::Conflict)=>(StatusCode::CONFLICT,Json(json!({"error":"File changed; reload"}))).into_response(),Err(SaveError::Invalid(e)|SaveError::Io(e))=>(StatusCode::BAD_REQUEST,Json(json!({"error":e}))).into_response()}
 }
+
+#[derive(Deserialize)]#[serde(deny_unknown_fields)]
+struct TransportEdit{channel:String,action:String,position_ms:Option<u64>,delta_ms:Option<i64>}
+async fn transport_set(State(app):State<Arc<App>>,headers:HeaderMap,Json(edit):Json<TransportEdit>)->Response{
+ if !editor_origin(&app,&headers){return StatusCode::FORBIDDEN.into_response();}
+ let mut rt=app.runtime.lock().await;
+ let target=|pos:u64,duration:u64|->Option<u64>{
+  let n=if edit.action=="jump"{let delta=edit.delta_ms?.clamp(-60_000,60_000);pos.saturating_add_signed(delta)}else{edit.position_ms?};
+  Some(n.min(if duration>0{duration.saturating_sub(1)}else{86_400_000}))
+ };
+ let ok=if edit.channel=="background"{
+  match edit.action.as_str(){
+   "pause"|"resume" if rt.snap.track_id.is_some()=>{rt.snap.background_paused=edit.action=="pause";true},
+   "seek"|"jump" if rt.snap.track_id.is_some()=>{if let Some(n)=target(rt.snap.background_position_ms,rt.snap.background_duration_ms){let seq=rt.snap.background_seek.map_or(1,|(s,_)|s.wrapping_add(1));rt.snap.background_seek=Some((seq,n));rt.snap.background_position_ms=n;true}else{false}},
+   "next"=>{app.select(&mut rt);rt.snap.active=rt.snap.track_id.is_some();app.refresh_volume(&mut rt);rt.snap.active},
+   "stop"=>{rt.snap.background_paused=true;let seq=rt.snap.background_seek.map_or(1,|(s,_)|s.wrapping_add(1));rt.snap.background_seek=Some((seq,0));rt.snap.background_position_ms=0;true},
+   _=>false
+  }
+ }else{
+  let ch=match edit.channel.as_str(){"main"=>Channel::Main,"exception"=>Channel::Exception,_=>return StatusCode::BAD_REQUEST.into_response()};
+  let current=rt.snap.event_decks.iter().find(|d|d.channel==ch&&!d.retiring).cloned();
+  match edit.action.as_str(){
+   "pause"|"resume"=>rt.mixer.pause_channel(ch,edit.action=="pause"),
+   "stop"=>{rt.delayed.cancel_channel(ch);if ch==Channel::Main{rt.pending_cross=None;}rt.mixer.stop(ch);true},
+   "seek"|"jump"=>{if let Some(d)=current{
+    let pos=rt.snap.playback_positions.get(&d.id).copied().unwrap_or(0);let duration=rt.snap.playback_durations.get(&d.id).copied().unwrap_or(0);
+    if let Some(n)=target(pos,duration){if ch==Channel::Main{rt.pending_cross=None;}let ok=rt.mixer.seek_channel(ch,n);if ok{rt.snap.playback_positions.insert(d.id,n);}ok}else{false}
+   }else{false}},
+   _=>false
+  }
+ };
+ if !ok{return (StatusCode::CONFLICT,Json(json!({"error":"沒有可控制的音效或不支援的操作"}))).into_response();}
+ app.sync_events(&mut rt);app.publish(&rt);Json(json!({"ok":true})).into_response()
+}
+
 async fn health(State(app):State<Arc<App>>)->Json<Value>{
     Json(json!({"ok":true,"engine":"lol-sound-engine","preview":true,"version":env!("CARGO_PKG_VERSION"),"legacy_compatible":false,"port":app.port(),"pid":std::process::id()}))
 }
@@ -743,14 +782,14 @@ async fn player_report(app:&App,v:&Value){
                 if v["action"]=="background_position"{
                   let mut rt=app.runtime.lock().await;
                   if rt.snap.active&&v["epoch"].as_str()==Some(rt.snap.epoch.as_str())&&v["track_id"].as_str()==rt.snap.track_id.as_deref(){
-                   if let Some(pos)=v["position_ms"].as_u64().filter(|n|*n<=86_400_000){rt.snap.background_position_ms=pos;publish_clock(app,&mut rt);}
+                   if let Some(pos)=v["position_ms"].as_u64().filter(|n|*n<=86_400_000){rt.snap.background_position_ms=pos;if let Some(duration)=v["duration_ms"].as_u64().filter(|n|*n>0&&*n<=86_400_000){rt.snap.background_duration_ms=duration;}publish_clock(app,&mut rt);}
                   }return;
                 }
                 if v["action"]=="event_position" {
                     let mut rt=app.runtime.lock().await;
                     if v["epoch"].as_str()==Some(rt.snap.epoch.as_str()) {
                         if let (Some(id),Some(pos))=(v["playback_id"].as_str(),v["position_ms"].as_f64()){
-                            if let Some(d)=rt.snap.event_decks.iter().find(|d|d.id==id).cloned(){let pos=pos.clamp(0.0,86_400_000.0) as u64;rt.journal.observe(&d,pos,v["duration_ms"].as_u64().unwrap_or(0));rt.snap.playback_positions.insert(id.to_owned(),pos);}
+                            if let Some(d)=rt.snap.event_decks.iter().find(|d|d.id==id).cloned(){let pos=pos.clamp(0.0,86_400_000.0) as u64;rt.journal.observe(&d,pos,v["duration_ms"].as_u64().unwrap_or(0));rt.snap.playback_positions.insert(id.to_owned(),pos);if let Some(duration)=v["duration_ms"].as_u64().filter(|n|*n>0&&*n<=86_400_000){rt.snap.playback_durations.insert(id.to_owned(),duration);}}
                             let old=rt.snap.event_decks.clone();rt.mixer.position(id,pos);app.sync_events(&mut rt);
                             if old!=rt.snap.event_decks{app.publish(&rt);}else{publish_clock(app,&mut rt);}
                         }
@@ -839,7 +878,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     let preferred=std::fs::read_to_string(&port_path).ok().and_then(|s|serde_json::from_str::<u16>(&s).ok()).filter(|p|*p>=1024&&![8787,2999,config.server.api_manager_port].contains(p)).unwrap_or(config.server.port);
     let (listener,port)=match tokio::net::TcpListener::bind(("127.0.0.1",preferred)).await{Ok(l)=>(l,preferred),Err(_) if preferred!=config.server.port=>(tokio::net::TcpListener::bind(("127.0.0.1",config.server.port)).await?,config.server.port),Err(e)=>return Err(e.into())};
     let (listener_tx,mut listener_rx)=tokio::sync::mpsc::unbounded_channel();
-    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,category:Category::FullGame,desired_category:Category::FullGame,game_time:None,kill_difference:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),playback_positions:BTreeMap::new(),background_position_ms:0,native_clock:false,source:None};
+    let snap=Snapshot{epoch:uuid::Uuid::new_v4().to_string(),session:None,track_id:None,track_name:None,category:Category::FullGame,desired_category:Category::FullGame,game_time:None,kill_difference:None,base:if config.source.is_some(){Some(1.0)}else{None},gain:0.0,active:false,fade_ms:0,api_connected:false,event_decks:Vec::new(),playback_positions:BTreeMap::new(),background_position_ms:0,background_duration_ms:0,background_paused:false,background_seek:None,playback_durations:BTreeMap::new(),native_clock:false,source:None};
     let (updates,_)=watch::channel(snap.clone());
     let (shutdown,mut shutdown_rx)=watch::channel(false);
     let bag=CategoryHistory::load(&config.paths.shuffle_state);
@@ -858,7 +897,7 @@ async fn engine_main()->Result<(),Box<dyn std::error::Error>>{
     tokio::spawn(run_mixer(app.clone()));
     tokio::spawn(run_resources(app.clone()));
     tokio::spawn(run_delayed(app.clone()));
-    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/port",axum::routing::post(port_set)).route("/api/assets",axum::routing::post(asset_set)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/bgm-policy",get(bgm_get).post(bgm_set)).route("/api/appearance",get(appearance_get).post(appearance_set)).route("/api/appearance/upload/{ext}",axum::routing::post(appearance_upload).layer(axum::extract::DefaultBodyLimit::disable())).route("/appearance-media/{id}",get(appearance_media)).route("/api/profiles",get(profiles_get).post(profiles_set)).route("/api/profiles/preview",axum::routing::post(profiles_preview)).route("/api/rules/preview",axum::routing::post(rule_preview)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app.clone());
+    let router=Router::new().route("/",get(control)).route("/player",get(player)).route("/api/health",get(health)).route("/api/transport",axum::routing::post(transport_set)).route("/api/port",axum::routing::post(port_set)).route("/api/assets",axum::routing::post(asset_set)).route("/api/output",get(output_status).post(output_set)).route("/api/source",get(source_status).post(source_set)).route("/api/volumes",get(get_volumes).post(set_volumes)).route("/api/master-volume",axum::routing::post(legacy_post)).route("/api/sound-volume",axum::routing::post(legacy_post)).route("/api/lifecycle-events",get(lifecycle_events)).route("/api/main-status",get(legacy_status)).route("/api/exception-status",get(legacy_status)).route("/api/status",get(legacy_status)).route("/api/all-status",get(legacy_status)).route("/api/play",axum::routing::post(legacy_post)).route("/api/main-play",axum::routing::post(legacy_post)).route("/api/main-test-play",axum::routing::post(legacy_post)).route("/api/exception-play",axum::routing::post(legacy_post)).route("/api/stop",axum::routing::post(legacy_post)).route("/api/main-stop",axum::routing::post(legacy_post)).route("/api/exception-stop",axum::routing::post(legacy_post)).route("/api/main-handoff",axum::routing::post(legacy_post)).route("/api/main-schedule-release",axum::routing::post(legacy_post)).route("/api/main-fade-stop",axum::routing::post(legacy_post)).route("/api/stop-all",axum::routing::post(legacy_post)).route("/api/pause",axum::routing::post(legacy_post)).route("/api/resume",axum::routing::post(legacy_post)).route("/api/seek",axum::routing::post(legacy_post)).route("/api/shutdown",axum::routing::post(legacy_post)).route("/api/background-preview",get(status)).route("/background-audio/{id}",get(audio)).route("/api/preview/events",get(event_catalog).post(event_command)).route("/api/bgm-policy",get(bgm_get).post(bgm_set)).route("/api/appearance",get(appearance_get).post(appearance_set)).route("/api/appearance/upload/{ext}",axum::routing::post(appearance_upload).layer(axum::extract::DefaultBodyLimit::disable())).route("/appearance-media/{id}",get(appearance_media)).route("/api/profiles",get(profiles_get).post(profiles_set)).route("/api/profiles/preview",axum::routing::post(profiles_preview)).route("/api/rules/preview",axum::routing::post(rule_preview)).route("/api/preview/rescan",axum::routing::post(rescan_resources)).route("/api/preview/create-folders",axum::routing::post(create_event_folders)).route("/api/preview/event-document",get(get_event_document).post(save_event_document).layer(axum::extract::DefaultBodyLimit::max(12*1024*1024))).route("/event-audio/{id}",get(event_audio)).route("/ws/background-preview",get(ws)).layer(middleware::from_fn_with_state(app.clone(), local_host)).with_state(app.clone());
     let mut listener=listener;
     loop{
       let current=router.clone();let mut serving=tokio::spawn(async move{axum::serve(listener,current).await});

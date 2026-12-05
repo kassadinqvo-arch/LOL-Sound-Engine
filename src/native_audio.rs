@@ -6,7 +6,7 @@ use cpal::traits::{HostTrait,DeviceTrait};
 pub fn devices()->Vec<String>{
  let mut names:Vec<_>=cpal::default_host().output_devices().ok().into_iter().flatten().filter_map(|d|d.name().ok()).collect();names.sort();names.dedup();names
 }
-fn resolve_device(wanted:Option<&str>)->Option<(cpal::Device,String,bool)>{
+pub(crate) fn resolve_device(wanted:Option<&str>)->Option<(cpal::Device,String,bool)>{
  let host=cpal::default_host();
  if let Some(name)=wanted{if let Some(device)=host.output_devices().ok().and_then(|mut ds|ds.find(|d|d.name().ok().as_deref()==Some(name))){return Some((device,name.to_owned(),false));}}
  let device=host.default_output_device()?;let name=device.name().ok()?;Some((device,name,wanted.is_some()))
@@ -31,7 +31,7 @@ impl Voice{
   if self.fade.is_zero(){self.current=self.target;}self.sink.set_volume(self.current);
  }
 }
-struct Plan{epoch:String,background:Option<(String,PathBuf,f64,u64,bool,u64)>,decks:Vec<(DeckView,PathBuf,u64)>}
+struct Plan{epoch:String,background:Option<(String,PathBuf,f64,u64,bool,u64,bool,Option<(u64,u64)>)>,decks:Vec<(DeckView,PathBuf,u64)>}
 pub fn spawn(app:Arc<App>){
  let handle=tokio::runtime::Handle::current();
  std::thread::Builder::new().name("wasapi-audio".into()).spawn(move||{
@@ -48,12 +48,9 @@ pub fn spawn(app:Arc<App>){
     let resolved=resolve_device(wanted.as_deref());
     let resolved_name=resolved.as_ref().map(|(_,name,_)|name.clone());
     if stream.is_none()||applied!=resolved_name{
-     app.native_ready.store(false,Ordering::Release);
-     if let Some((id,v))=&bg{bg_resume=Some((id.clone(),v.sink.get_pos().as_millis() as u64));}
-     voices.clear();failures.clear();bg=None;bg_failed=None;stream=None;applied=None;
      if let Some((device,name,fallback))=resolved{match OutputStream::try_from_device(&device){
-      Ok(s)=>{stream=Some(s);applied=Some(name.clone());app.native_ready.store(true,Ordering::Release);report_status(&app,if fallback{format!("Requested device unavailable; using {name}")}else{format!("Playing via {name}")});},
-      Err(e)=>{report_status(&app,format!("Cannot open device: {e}"));next_retry=now+Duration::from_secs(2);}
+      Ok(s)=>{if let Some((id,v))=&bg{bg_resume=Some((id.clone(),v.sink.get_pos().as_millis() as u64));}voices.clear();failures.clear();bg=None;bg_failed=None;stream=Some(s);applied=Some(name.clone());app.native_ready.store(true,Ordering::Release);report_status(&app,if fallback{format!("Requested device unavailable; using {name}")}else{format!("Playing via {name}")});},
+      Err(e)=>{report_status(&app,format!("Cannot open device: {e}; current output: {}",applied.as_deref().unwrap_or("none")));next_retry=now+Duration::from_secs(2);}
      }}else{report_status(&app,"No output device available".into());next_retry=now+Duration::from_secs(2);}
     }else if let Some((_,name,fallback))=resolved{report_status(&app,if fallback{format!("Requested device unavailable; using {name}")}else{format!("Playing via {name}")});}
    }
@@ -61,8 +58,8 @@ pub fn spawn(app:Arc<App>){
    let Some((_,output))=stream.as_ref()else{continue};
    let plan=handle.block_on(async{
     let rt=app.runtime.lock().await;
-    let background=rt.snap.track_id.as_ref().zip(rt.snap.track_name.as_ref()).and_then(|(id,name)|{let root=app.bgm_path(rt.snap.category).canonicalize().ok()?;let p=root.join(name).canonicalize().ok()?;p.starts_with(&root).then(||(id.clone(),p,rt.snap.gain,rt.snap.fade_ms,rt.snap.active,rt.snap.background_position_ms))});
-    let decks=rt.snap.event_decks.iter().filter_map(|d|{let root=app.config.paths.event_root.as_ref()?.canonicalize().ok()?;let p=rt.mixer.file(&d.id)?.canonicalize().ok()?;if !p.starts_with(&root){return None;}let pos=rt.journal.position(&d.id).map_or(0,|(p,_)|p);Some((d.clone(),p,pos))}).collect();
+    let background=rt.snap.track_id.as_ref().zip(rt.snap.track_name.as_ref()).and_then(|(id,name)|{let root=app.bgm_path(rt.snap.category).canonicalize().ok()?;let p=root.join(name).canonicalize().ok()?;p.starts_with(&root).then(||(id.clone(),p,rt.snap.gain,rt.snap.fade_ms,rt.snap.active,rt.snap.background_position_ms,rt.snap.background_paused,rt.snap.background_seek))});
+    let decks=rt.snap.event_decks.iter().filter_map(|d|{let p=rt.mixer.file(&d.id)?.canonicalize().ok()?;if !p.is_file()||!crate::catalog::valid_mp3(&p){return None;}let pos=rt.journal.position(&d.id).map_or(0,|(p,_)|p);Some((d.clone(),p,pos))}).collect();
     Plan{epoch:rt.snap.epoch.clone(),background,decks}
    });
    let mut reports=Vec::new();
@@ -72,16 +69,16 @@ pub fn spawn(app:Arc<App>){
      match Voice::open(output,path){Ok(v)=>{if *pos>0{let _=v.sink.try_seek(Duration::from_millis(*pos));}voices.insert(d.id.clone(),v);},Err(_)=>{failures.insert(d.id.clone());reports.push(serde_json::json!({"action":"event_failed","playback_id":d.id,"epoch":plan.epoch}));}}
     }
     if let Some(v)=voices.get_mut(&d.id){
-     if let Some((seq,position))=d.seek{if seq!=v.seek{let _=v.sink.try_seek(Duration::from_millis(position));v.seek=seq;}}
+     if let Some((seq,position))=d.seek{if seq!=v.seek{if v.sink.try_seek(Duration::from_millis(position)).is_ok(){v.seek=seq;}else{report_status(&app,"音效跳轉失敗".into());}}}
      if d.paused{v.sink.pause();}else{v.sink.play();}v.gain(d.gain as f32,d.fade_ms);
      stalled|=v.stalled(!d.paused&&!v.finished);
      if v.sink.empty(){if !v.finished{v.finished=true;reports.push(serde_json::json!({"action":"event_ended","playback_id":d.id,"epoch":plan.epoch}));}}
      else{reports.push(serde_json::json!({"action":"event_position","playback_id":d.id,"epoch":plan.epoch,"position_ms":v.sink.get_pos().as_millis() as u64,"duration_ms":v.duration}));}
     }
    }
-   if let Some((id,path,gain,fade,active,position))=plan.background{
-    if bg.as_ref().is_none_or(|(old,_)|old!=&id)&&active&&bg_failed.as_ref()!=Some(&id){bg=None;match Voice::open(output,&path){Ok(v)=>{let pos=bg_resume.take().filter(|(old,_)|old==&id).map_or(position,|(_,p)|p.max(position));if pos>0{let _=v.sink.try_seek(Duration::from_millis(pos));}bg=Some((id.clone(),v));},Err(_)=>{bg_failed=Some(id.clone());reports.push(serde_json::json!({"action":"failed","track_id":id,"epoch":plan.epoch}));}}}
-    if let Some((old,v))=&mut bg{if old==&id{v.gain(gain as f32,fade);stalled|=v.stalled(active&&!v.finished);if active&&!v.sink.empty(){reports.push(serde_json::json!({"action":"background_position","track_id":id,"epoch":plan.epoch,"position_ms":v.sink.get_pos().as_millis() as u64}));}if v.sink.empty()&&!v.finished{v.finished=true;reports.push(serde_json::json!({"action":"ended","track_id":id,"epoch":plan.epoch}));}}}
+   if let Some((id,path,gain,fade,active,position,paused,seek))=plan.background{
+    if bg.as_ref().is_none_or(|(old,_)|old!=&id)&&active&&bg_failed.as_ref()!=Some(&id){bg=None;match Voice::open(output,&path){Ok(v)=>{let pos=bg_resume.take().filter(|(old,_)|old==&id).map_or(position,|_|position);if pos>0{let _=v.sink.try_seek(Duration::from_millis(pos));}bg=Some((id.clone(),v));},Err(_)=>{bg_failed=Some(id.clone());reports.push(serde_json::json!({"action":"failed","track_id":id,"epoch":plan.epoch}));}}}
+    if let Some((old,v))=&mut bg{if old==&id{if let Some((seq,pos))=seek{if seq!=v.seek{if v.sink.try_seek(Duration::from_millis(pos)).is_ok(){v.seek=seq;}else{report_status(&app,"背景音樂跳轉失敗".into());}}}if paused{v.sink.pause();}else{v.sink.play();}v.gain(gain as f32,fade);stalled|=v.stalled(active&&!paused&&!v.finished);if active&&!v.sink.empty(){reports.push(serde_json::json!({"action":"background_position","track_id":id,"epoch":plan.epoch,"position_ms":v.sink.get_pos().as_millis() as u64,"duration_ms":v.duration}));}if v.sink.empty()&&!v.finished{v.finished=true;reports.push(serde_json::json!({"action":"ended","track_id":id,"epoch":plan.epoch}));}}}
     if !active&&bg.as_ref().is_some_and(|(_,v)|v.current<=0.00001&&v.target<=0.00001){bg=None;}
    }else{bg=None;bg_failed=None;}
    handle.block_on(async{if !stalled&&app.native_on.load(Ordering::Acquire){for report in reports{crate::player_report(&app,&report).await;}}});

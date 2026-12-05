@@ -98,8 +98,10 @@ impl Mixer {
         }
         id
     }
-    pub fn pause(&mut self,paused:bool)->bool{if let Some(d)=&mut self.main{d.view.paused=paused;true}else{false}}
-    pub fn seek(&mut self,pos:u64)->bool{if let Some(d)=&mut self.main{let n=d.view.seek.map_or(1,|(n,_)|n.saturating_add(1));d.pos=pos as f64;d.view.seek=Some((n,pos));d.timeline=Timeline::default();true}else{false}}
+    pub fn pause(&mut self,paused:bool)->bool{self.pause_channel(Channel::Main,paused)}
+    pub fn seek(&mut self,pos:u64)->bool{self.seek_channel(Channel::Main,pos)}
+    pub fn pause_channel(&mut self,ch:Channel,paused:bool)->bool{let deck=match ch{Channel::Main=>&mut self.main,Channel::Exception=>&mut self.exception};if let Some(d)=deck{d.view.paused=paused;true}else{false}}
+    pub fn seek_channel(&mut self,ch:Channel,pos:u64)->bool{let deck=match ch{Channel::Main=>&mut self.main,Channel::Exception=>&mut self.exception};if let Some(d)=deck{let n=d.view.seek.map_or(1,|(n,_)|n.saturating_add(1));d.pos=pos as f64;d.view.seek=Some((n,pos));d.timeline=Timeline::default();self.refresh(Instant::now(),0);true}else{false}}
     pub fn schedule_release(&mut self,id:&str,delay:u64,fade:u64)->bool{
         if !self.main.as_ref().is_some_and(|d|d.view.id==id){return false;}
         self.release=Some((id.to_owned(),Instant::now()+Duration::from_millis(delay),fade));true
