@@ -1,7 +1,7 @@
 //! V3 ordered rule execution primitives. The caller owns playback admission, clocks
 //! and session identity. Never evaluate Python, arbitrary code, or filesystem paths here.
 use serde_json::{json,Value};
-use crate::expressions::{evaluate,first_match};
+use crate::expressions::evaluate;
 use crate::rule_inspect::lookup;
 fn val(doc:&Value,ctx:&Value,x:&Value)->Result<Value,String>{evaluate(doc,ctx,x).ok_or_else(||"unknown expression".into())}
 fn yes(doc:&Value,ctx:&Value,x:&Value)->bool{evaluate(doc,ctx,x).and_then(|v|v.as_bool())==Some(true)}
@@ -50,7 +50,7 @@ pub fn exception_candidate(doc:&Value,ctx:&Value,role:&str)->Option<String>{
  let r=&rules[role];
  if role=="self"{
   if ctx["locks"]["baron_pending"]!=false||ctx["player"]["champion_ready"]!=true{return None;}
-  let row=first_match(doc,ctx,r["first_match"].as_array()?)?;
+  let mut row=None;for candidate in r["first_match"].as_array()?{match evaluate(doc,ctx,&candidate["when"]).and_then(|v|v.as_bool()){Some(true)=>{row=Some(candidate);break;},Some(false)=>{},None=>return None}}let row=row?;
   if !yes(doc,ctx,&row["require"]){return None;}
   return row["candidate"].as_str().map(str::to_owned);
  }
@@ -95,11 +95,12 @@ impl Dispatcher{
  pub fn dispatch(&mut self,doc:&Value,mut ctx:Value,session:&str,source:&str,event_key:Option<&str>,historical:bool)->Result<Vec<Candidate>,String>{
   if self.session.as_deref()!=Some(session){self.reset(doc,session)?;}
   if event_key.is_some_and(|id|self.seen.contains(id)){return Ok(vec![]);}
+  if event_key.is_some()&&self.seen.len()>=100_000{return Err("event history limit".into());}
   ctx["state"]=self.state.clone();
   let mut out=Vec::new();
   if let Some(rows)=doc["dispatch_rules"][source]["ordered"].as_array(){execute(doc,&mut ctx,rows,historical,&mut out,0,&mut 8192)?;}
   self.state=ctx["state"].clone();
-  if let Some(key)=event_key{if self.seen.len()>=100_000{return Err("event history limit".into());}self.seen.insert(key.to_owned());}
+  if let Some(key)=event_key{self.seen.insert(key.to_owned());}
   Ok(out)
  }
 }

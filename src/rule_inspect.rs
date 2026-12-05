@@ -17,7 +17,11 @@ pub fn resolve<'a>(doc:&'a Value,mut v:&'a Value)->Result<&'a Value,String>{
 }
 fn path_of(doc:&Value,v:&Value,root:&Path)->Result<PathBuf,String>{
  let p=PathBuf::from(resolve(doc,v)?.as_str().filter(|s|!s.is_empty()).ok_or("素材路徑不是字串")?);
- Ok(if p.is_absolute(){p}else{root.join(p)})
+ if p.is_absolute(){return Ok(p);}
+ if p.components().any(|c|matches!(c,std::path::Component::ParentDir|std::path::Component::RootDir|std::path::Component::Prefix(_))){return Err("relative audio path escapes root".into());}
+ let full=root.join(p);
+ if let (Ok(base),Ok(actual))=(root.canonicalize(),full.canonicalize()){if !actual.starts_with(base){return Err("relative audio path escapes root through link".into());}}
+ Ok(full)
 }
 fn file_row(key:&str,p:&Path)->Value{json!({"key":key,"path":p,"exists":p.is_file()})}
 pub(crate) fn pool(doc:&Value,reference:&Value,root:&Path)->Result<Value,String>{

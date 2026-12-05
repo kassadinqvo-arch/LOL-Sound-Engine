@@ -10,6 +10,8 @@ mod decisions;
 mod rule_inspect;
 mod expressions;
 mod v3_rules;
+mod v3_context;
+mod v3_audio;
 mod game_source;
 mod rules;
 mod volumes;
@@ -178,7 +180,7 @@ struct Runtime {
     preview_obs:Option<PreviewItem>,preview_windows:Option<PreviewItem>,
 }
 struct PendingCross{name:String,file:PathBuf,volume:f64,at:Instant,fade:u64,envelope:Option<Envelope>,late_rule:Option<Option<events::Rule>>}
-#[derive(Default,Serialize,Deserialize)]
+#[derive(Clone,Default,Serialize,Deserialize)]
 struct PoolState{bags:HashMap<String,ShuffleBag>,cursors:HashMap<String,usize>}
 impl PoolState{fn load(p:&Path)->Self{[p.to_path_buf(),background::sibling_path(p,".bak")].iter().find_map(|p|std::fs::read_to_string(p).ok().and_then(|s|serde_json::from_str(&s).ok())).unwrap_or_default()}}
 struct App {

@@ -38,7 +38,7 @@ pub fn scan_mp3(dir: &Path) -> std::io::Result<Vec<String>> {
     Ok(names)
 }
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct ShuffleBag {
     remaining: Vec<String>,
     known: Vec<String>,

@@ -16,7 +16,7 @@ pub fn discover_port(path:&Path)->Option<u16>{
  s.lines().find_map(|line|{let (name,value)=line.split('#').next()?.split_once('=')?;if name.trim()!="MANAGER_PORT"{return None;}value.trim().parse::<u16>().ok().filter(|p|*p>=1024&&*p!=2999)})
 }
 pub struct Input{pub status:ApiStatus,pub data:Option<Value>,pub source:&'static str}
-pub struct Reader{local:reqwest::Client,riot:reqwest::Client,session:u64,last_clock:Option<f64>,ended:bool}
+pub struct Reader{local:reqwest::Client,riot:reqwest::Client,session:u64,last_clock:Option<f64>,ended:bool,v3_cursor:Option<(String,u64,u64)>}
 impl Reader{
  pub fn new(c:&SourceConfig)->Result<Self,Box<dyn std::error::Error>>{
   let builder=||reqwest::Client::builder().no_proxy().redirect(reqwest::redirect::Policy::none()).timeout(Duration::from_millis(850));
@@ -24,7 +24,38 @@ impl Reader{
   // Riot's documented local self-signed TLS endpoint. Exception is isolated to this
   // client and fixed loopback URL; optional explicit Riot CA enables validation.
   let mut riot=builder();if let Some(p)=&c.riot_certificate{riot=riot.add_root_certificate(reqwest::Certificate::from_pem(&std::fs::read(p)?)?);}else{riot=riot.danger_accept_invalid_certs(true);}
-  Ok(Self{local,riot:riot.build()?,session:0,last_clock:None,ended:false})
+  Ok(Self{local,riot:riot.build()?,session:0,last_clock:None,ended:false,v3_cursor:None})
+ }
+ /// Read the actual API Manager contract, keeping the event cursor bound to its
+ /// instance and session. Never consume records from a different session.
+ pub async fn v3_extras(&mut self,port:u16,status:&ApiStatus)->Option<crate::v3_context::Extras>{
+  if !status.lol.in_game||status.lol.reconnect_pending{return None;}
+  let base=format!("http://127.0.0.1:{port}");
+  let economy=self.local.get(format!("{base}/api/economy")).send().await.ok()?.error_for_status().ok()?.json::<Value>().await.ok()?;
+  if !crate::v3_context::economy_identity(&economy,status){return None;}
+  let initial=self.v3_cursor.as_ref().is_none_or(|(instance,session,_)|instance!=&status.manager.instance_id||*session!=status.lol.session_id);
+  let mut seq=if initial{0}else{self.v3_cursor.as_ref()?.2};let mut records=Vec::new();
+  for _ in 0..32{
+   let response=self.local.get(format!("{base}/api/events")).query(&[("after_seq",seq.to_string()),("session_id",status.lol.session_id.to_string()),("limit","200".into()),("include_historical","1".into()),("wait_ms","0".into())]).send().await.ok()?.error_for_status().ok()?.json::<Value>().await.ok()?;
+   if response["ok"]!=true||response["session_changed"]!=false||response["manager_instance_id"].as_str()!=Some(status.manager.instance_id.as_str())||response["session_id"].as_u64()!=Some(status.lol.session_id){return None;}
+   if response["overflowed"]==true{
+    // Reconstruct historical state from allgamedata on the next pass, never
+    // pretend missed records are fresh and replay them.
+    self.v3_cursor=None;return None;
+   }
+   let events=response["events"].as_array()?;let mut previous=seq;
+   for record in events{
+    let n=record["seq"].as_u64()?;
+    if n<=previous||record["session_id"].as_u64()!=Some(status.lol.session_id)||!record["event"].is_object(){return None;}
+    previous=n;let mut row=record.clone();if initial{row["historical"]=json!(true);}records.push(row);
+   }
+   seq=previous;
+   if events.is_empty()||seq>=response["newest_available_seq"].as_u64()?{
+    self.v3_cursor=Some((status.manager.instance_id.clone(),status.lol.session_id,seq));
+    return Some(crate::v3_context::Extras{economy,records,initial});
+   }
+  }
+  None
  }
  pub async fn poll(&mut self,c:&SourceConfig,port:u16)->Option<Input>{
   if c.mode==SourceMode::Custom{
